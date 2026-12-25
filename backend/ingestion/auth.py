@@ -1,10 +1,17 @@
 """Fail-closed authorization for the single-workspace ingestion API."""
 
 from functools import lru_cache
+from typing import NamedTuple
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import HTTPException, Request
 
 from backend.core.config import settings
+
+
+class Maintainer(NamedTuple):
+    tenant_id: str
+    actor_id: UUID
 
 
 @lru_cache(maxsize=1)
@@ -38,17 +45,31 @@ def require_workspace(request: Request) -> str:
             )
         except jwt.PyJWTError as exc:
             raise HTTPException(status_code=401, detail="Invalid OIDC bearer token") from exc
+        subject = claims["sub"]
         groups = claims.get(settings.OIDC_GROUP_CLAIM, [])
     elif authorization:
         raise HTTPException(status_code=401, detail="Unsupported authorization scheme")
     elif settings.TRUST_PROXY_AUTH_HEADERS:
-        if not request.headers.get("x-forwarded-user"):
-            raise HTTPException(status_code=401, detail="Sign-in required")
+        subject = request.headers.get("x-forwarded-user")
         groups = [group.strip() for group in request.headers.get("x-forwarded-groups", "").split(",")]
     else:
         raise HTTPException(status_code=401, detail="OIDC bearer token required")
+    if not isinstance(subject, str) or not subject.strip():
+        raise HTTPException(status_code=401, detail="Sign-in required")
     if isinstance(groups, str):
         groups = [groups]
     if not isinstance(groups, list) or allowed not in groups:
         raise HTTPException(status_code=403, detail="Workspace group required")
+    request.state.workspace_identity = (subject, groups)
     return "workspace"
+
+
+def require_maintainer(request: Request) -> Maintainer:
+    workspace = getattr(request.state, "workspace", None) or require_workspace(request)
+    subject, groups = request.state.workspace_identity
+    group = settings.OIDC_MAINTAINER_GROUP
+    if not group or not group.strip() or group == settings.OIDC_ALLOWED_GROUP:
+        raise HTTPException(status_code=503, detail="Maintainer access is not configured")
+    if group not in groups:
+        raise HTTPException(status_code=403, detail="Maintainer access required")
+    return Maintainer(workspace, uuid5(NAMESPACE_URL, f"{settings.OIDC_ISSUER_URL}#{subject}"))

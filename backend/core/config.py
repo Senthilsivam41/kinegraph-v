@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     OIDC_JWKS_URL: Optional[str] = None
     OIDC_GROUP_CLAIM: str = "groups"
     OIDC_ALLOWED_GROUP: Optional[str] = None
+    OIDC_MAINTAINER_GROUP: Optional[str] = None
     TRUST_PROXY_AUTH_HEADERS: bool = False
     
     # OpenAI
