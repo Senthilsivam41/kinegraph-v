@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leave reviews · KineGraph</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem; line-height: 1.55; }
+    nav { display: flex; justify-content: space-between; margin-bottom: 2rem; }
+    a { color: var(--primary-hover); }
+    article { margin-top: 1.5rem; background: white; padding: 1.5rem; border-radius: .75rem;
+              border: 1px solid var(--border-color); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+    h2 { font-size: 1.25rem; margin: .5rem 0 1rem; }
+    h3 { font-size: 1rem; }
+    small { color: var(--text-secondary); }
+    article p { white-space: pre-wrap; }
+    button, [role=status]:not(:empty) { margin-top: 1rem; }
+    [data-state=success] { color: #065f46; }
+    [data-state=error] { color: #991b1b; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><a href="index.html">← KineGraph</a><a href="leave-reviews.html">Refresh reviews</a></nav>
+    <h1>Leave amendments</h1>
+    <p>Review the impact of each change assigned to you. Confirmation records your assessment only.
+      Approval and publication are separate steps.</p>
+    <p id="status" role="status">Loading your reviews…</p>
+    <a id="signin" hidden href="/oauth2/start?rd=/leave-reviews.html">Sign in to review amendments</a>
+    <section id="reviews" aria-label="Assigned amendments"></section>
+    <template id="review">
+      <article>
+        <small></small>
+        <h2></h2>
+        <h3>Impact assessment</h3>
+        <p></p>
+        <button type="button" class="btn-upload">Confirm assessment</button>
+        <p role="status"></p>
+      </article>
+    </template>
+  </main>
+  <script type="module" src="leave-reviews.js"></script>
+</body>
+</html>

@@ -54,6 +54,97 @@ MIGRATIONS = (
             "CREATE INDEX ingest_outbox_pending ON ingest_outbox(state, next_attempt_at)",
         ),
     ),
+    (
+        2,
+        (
+            """CREATE TABLE decision_events (
+                tenant_id text NOT NULL CHECK (tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'),
+                event_id uuid NOT NULL,
+                decision_id uuid NOT NULL,
+                sequence bigint NOT NULL CHECK (sequence > 0),
+                previous_sequence bigint GENERATED ALWAYS AS (NULLIF(sequence, 1) - 1) STORED,
+                schema_version text NOT NULL CHECK (schema_version = 'decision.v1'),
+                actor_id uuid NOT NULL,
+                policy_id uuid NOT NULL,
+                revision_id uuid NOT NULL,
+                policy_version text NOT NULL CHECK (policy_version ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
+                event_time timestamptz NOT NULL,
+                recorded_time timestamptz NOT NULL,
+                action_kind text NOT NULL,
+                context_refs uuid[],
+                proposal_ref uuid,
+                outcome_ref uuid,
+                PRIMARY KEY (tenant_id, event_id),
+                UNIQUE (tenant_id, decision_id, sequence),
+                FOREIGN KEY (tenant_id, decision_id, previous_sequence)
+                    REFERENCES decision_events(tenant_id, decision_id, sequence),
+                CHECK (
+                    (action_kind = 'impact_confirmed' AND sequence = 1
+                     AND context_refs IS NOT NULL AND cardinality(context_refs) > 0
+                     AND array_position(context_refs, NULL) IS NULL
+                     AND proposal_ref IS NOT NULL AND outcome_ref IS NULL)
+                    OR
+                    (action_kind = 'outcome_recorded' AND sequence > 1
+                     AND context_refs IS NULL AND proposal_ref IS NULL AND outcome_ref IS NOT NULL)
+                )
+            )""",
+            """CREATE FUNCTION reject_decision_history_change() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'decision_events is append-only' USING ERRCODE = '55000';
+                END;
+                $$""",
+            """CREATE TRIGGER decision_events_append_only
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON decision_events
+                FOR EACH STATEMENT EXECUTE FUNCTION reject_decision_history_change()""",
+            """CREATE TABLE decision_outbox (
+                tenant_id text NOT NULL,
+                event_id uuid NOT NULL,
+                state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'dispatched')),
+                attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                next_attempt_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (tenant_id, event_id),
+                FOREIGN KEY (tenant_id, event_id) REFERENCES decision_events(tenant_id, event_id)
+            )""",
+            "CREATE INDEX decision_outbox_pending ON decision_outbox(next_attempt_at) WHERE state = 'pending'",
+        ),
+    ),
+    (
+        3,
+        (
+            """CREATE TABLE leave_amendments (
+                tenant_id text NOT NULL,
+                revision_id uuid NOT NULL,
+                policy_id uuid NOT NULL,
+                policy_version text NOT NULL CHECK (policy_version ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
+                maintainer_id uuid NOT NULL,
+                amendment_summary text NOT NULL CHECK (btrim(amendment_summary) <> ''),
+                impact_assessment text NOT NULL CHECK (btrim(impact_assessment) <> ''),
+                proposal_ref uuid NOT NULL,
+                context_refs uuid[] NOT NULL CHECK (cardinality(context_refs) > 0
+                    AND array_position(context_refs, NULL) IS NULL),
+                is_current boolean NOT NULL DEFAULT true,
+                confirmed_event_id uuid,
+                PRIMARY KEY (tenant_id, revision_id),
+                FOREIGN KEY (tenant_id, confirmed_event_id) REFERENCES decision_events(tenant_id, event_id)
+            )""",
+            "CREATE UNIQUE INDEX current_leave_amendment ON leave_amendments(tenant_id, policy_id) WHERE is_current",
+            # Changing the assessed content requires a new revision, even before confirmation.
+            """CREATE FUNCTION guard_leave_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NOT OLD.is_current OR
+                       (OLD.confirmed_event_id IS NOT NULL AND NEW.confirmed_event_id IS DISTINCT FROM OLD.confirmed_event_id)
+                       OR (to_jsonb(OLD) - 'is_current' - 'confirmed_event_id')
+                          <> (to_jsonb(NEW) - 'is_current' - 'confirmed_event_id') THEN
+                        RAISE EXCEPTION 'leave revision is immutable' USING ERRCODE = '55000';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$""",
+            """CREATE TRIGGER guard_leave_revision BEFORE UPDATE ON leave_amendments
+                FOR EACH ROW EXECUTE FUNCTION guard_leave_revision()""",
+        ),
+    ),
 )
 
 

@@ -113,6 +113,7 @@ services:
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:?Set API audience}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:?Set JWKS URL}
       OIDC_ALLOWED_GROUP: ${OIDC_ALLOWED_GROUP:?Set allowed group}
+      OIDC_MAINTAINER_GROUP: ${OIDC_MAINTAINER_GROUP:-}
       OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-groups}
       TRUST_PROXY_AUTH_HEADERS: "true"
     depends_on:

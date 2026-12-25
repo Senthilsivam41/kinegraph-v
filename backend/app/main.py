@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi import HTTPException, Request
 from contextlib import asynccontextmanager
 
-from backend.app.api.routes import query, ingest, health
+from backend.app.api.routes import query, ingest, health, leave
 from backend.core.config import settings
 from backend.services.chroma_service import ChromaService
 from backend.services.neo4j_service import Neo4jService
@@ -75,6 +75,7 @@ async def authorize_public_api(request: Request, call_next):
 app.include_router(health.router,          prefix="/health",              tags=["Health"])
 app.include_router(ingest.router,          prefix="/api/v1/ingest",       tags=["Ingestion"])
 app.include_router(query.router,           prefix="/api/v1/query",        tags=["Query"])
+app.include_router(leave.router,           prefix="/api/v1/leave-amendments", tags=["Leave reviews"])
 
 
 @app.get("/")
