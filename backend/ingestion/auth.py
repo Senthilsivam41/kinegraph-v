@@ -64,12 +64,30 @@ def require_workspace(request: Request) -> str:
     return "workspace"
 
 
-def require_maintainer(request: Request) -> Maintainer:
+class Reviewer(NamedTuple):
+    tenant_id: str
+    actor_id: UUID
+    maintainer: bool
+    creator: bool
+
+
+def require_reviewer(request: Request) -> Reviewer:
     workspace = getattr(request.state, "workspace", None) or require_workspace(request)
     subject, groups = request.state.workspace_identity
     group = settings.OIDC_MAINTAINER_GROUP
     if not group or not group.strip() or group == settings.OIDC_ALLOWED_GROUP:
         raise HTTPException(status_code=503, detail="Maintainer access is not configured")
-    if group not in groups:
-        raise HTTPException(status_code=403, detail="Maintainer access required")
-    return Maintainer(workspace, uuid5(NAMESPACE_URL, f"{settings.OIDC_ISSUER_URL}#{subject}"))
+    creator = settings.OIDC_CREATOR_GROUP
+    can_review = bool(creator and creator.strip() and creator not in (group, settings.OIDC_ALLOWED_GROUP)
+                      and creator in groups)
+    if group not in groups and not can_review:
+        raise HTTPException(403, "Review access required")
+    actor = uuid5(NAMESPACE_URL, f"{settings.OIDC_ISSUER_URL}#{subject}")
+    return Reviewer(workspace, actor, group in groups, can_review)
+
+
+def require_maintainer(request: Request) -> Maintainer:
+    reviewer = require_reviewer(request)
+    if not reviewer.maintainer:
+        raise HTTPException(403, "Maintainer access required")
+    return Maintainer(reviewer.tenant_id, reviewer.actor_id)

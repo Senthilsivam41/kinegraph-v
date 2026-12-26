@@ -15,6 +15,10 @@
     h3 { font-size: 1rem; }
     small { color: var(--text-secondary); }
     article p { white-space: pre-wrap; }
+    .actions { margin-top: 1rem; }
+    button { margin-right: .5rem; }
+    input { display: block; width: 100%; padding: .5rem; }
+    details { margin: .75rem 0; }
     button, [role=status]:not(:empty) { margin-top: 1rem; }
     [data-state=success] { color: #065f46; }
     [data-state=error] { color: #991b1b; }
@@ -35,7 +39,7 @@
         <h2></h2>
         <h3>Impact assessment</h3>
         <p></p>
-        <button type="button" class="btn-upload">Confirm assessment</button>
+        <div class="actions"></div>
         <p role="status"></p>
       </article>
     </template>

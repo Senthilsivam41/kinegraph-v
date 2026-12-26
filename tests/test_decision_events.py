@@ -137,3 +137,27 @@ def test_wire_schema_is_versioned_and_closed():
     assert schema["properties"]["schema_version"]["const"] == "decision.v1"
     for model in [schema, *schema["$defs"].values()]:
         assert model["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("kind,escalated,eligible", [
+    ("impact_confirmed", None, False),
+    ("impact_confirmed", True, True),
+    ("impact_disputed", False, True),
+    ("approved", None, True),
+    ("rejected", None, True),
+    ("published", None, False),
+])
+def test_projection_requires_positive_evidence(kind, escalated, eligible):
+    from backend.ingestion.leave import projection_eligible
+
+    event = {"action_kind": kind, "escalated": escalated}
+    assert projection_eligible([event], {}) is eligible
+
+
+def test_outcome_class_round_trip(events):
+    events[1]["action"]["outcome_class"] = "exception"
+    trace = DecisionTrace.model_validate_json(json.dumps(events))
+    assert json.loads(trace.model_dump_json()) == events
+    events[1]["action"]["outcome_class"] = "unreviewed"
+    with pytest.raises(ValidationError):
+        DecisionTrace.model_validate_json(json.dumps(events))
