@@ -145,6 +145,45 @@ MIGRATIONS = (
                 FOR EACH ROW EXECUTE FUNCTION guard_leave_revision()""",
         ),
     ),
+    (
+        4,
+        (
+            """ALTER TABLE leave_amendments ADD COLUMN impact text NOT NULL DEFAULT 'uncertain'
+                CHECK (impact IN ('nonfinancial','financial','uncertain')),
+                ADD COLUMN within_limits boolean NOT NULL DEFAULT false""",
+            """ALTER TABLE decision_events DROP CONSTRAINT decision_events_check,
+                ADD COLUMN incident_ref uuid, ADD COLUMN evidence_ref uuid,
+                ADD COLUMN impact text CHECK (impact IN ('nonfinancial','financial','uncertain')),
+                ADD COLUMN escalated boolean,
+                ADD CONSTRAINT decision_event_shape CHECK (
+                    (action_kind IN ('impact_confirmed','impact_disputed') AND sequence = 1
+                     AND context_refs IS NOT NULL AND cardinality(context_refs) > 0
+                     AND array_position(context_refs, NULL) IS NULL AND proposal_ref IS NOT NULL
+                     AND outcome_ref IS NULL AND incident_ref IS NULL)
+                    OR (sequence > 1 AND context_refs IS NULL AND proposal_ref IS NULL AND (
+                        (action_kind = 'outcome_recorded' AND outcome_ref IS NOT NULL AND incident_ref IS NULL)
+                        OR (action_kind IN ('approved','rejected','published') AND incident_ref IS NULL AND outcome_ref IS NULL)
+                        OR (action_kind IN ('proposed','confirmed','declined','disputed','retained','revoked')
+                            AND incident_ref IS NOT NULL AND outcome_ref IS NULL)
+                    )))""",
+            """CREATE UNIQUE INDEX one_publication ON decision_events(tenant_id, revision_id)
+                WHERE action_kind = 'published'""",
+            """CREATE VIEW published_leave_policies AS
+                SELECT DISTINCT ON (e.tenant_id, e.policy_id) e.tenant_id, e.policy_id, e.revision_id,
+                       e.policy_version, a.amendment_summary, e.recorded_time AS published_at
+                FROM decision_events e JOIN leave_amendments a USING (tenant_id, revision_id)
+                WHERE e.action_kind = 'published'
+                ORDER BY e.tenant_id, e.policy_id, e.recorded_time DESC, e.sequence DESC""",
+        ),
+    ),
+    (
+        5,
+        (
+            """ALTER TABLE decision_events ADD COLUMN outcome_class text
+                CHECK (outcome_class IS NULL OR
+                    (action_kind = 'outcome_recorded' AND outcome_class IN ('override','exception','significant')))""",
+        ),
+    ),
 )
 
 

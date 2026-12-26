@@ -103,3 +103,66 @@ exercise mutations as a non-owner.
 ```sh
 python -m pytest -q tests/integration/test_decision_migration.py tests/integration/test_leave_confirmation.py
 ```
+
+## Decision lifecycle (migration 4)
+
+Configure `OIDC_CREATOR_GROUP` separately from the workspace and Maintainer
+groups. Creators review workspace decisions. Only the assigned Maintainer
+can confirm, challenge, publish or propose an incident. Both roles can
+dispute an active incident link. Only Creators resolve proposals and disputes.
+
+The trusted revision producer supplies `impact` (nonfinancial, financial or
+uncertain), `within_limits` and the supporting policy references. Only a
+nonfinancial confirmation within limits can proceed directly to publication.
+A challenge requires an evidence UUID and always escalates. Existing rows
+without an assessment classification require Creator review. Corrections to
+a policy require a new revision and fresh assessment.
+
+Use `GET /api/v1/leave-amendments/lifecycle` for available actions, evidence
+references, incident states and ordered history. For a challenge, include
+`evidence_ref` in the original confirmation request. Subsequent actions use
+`POST /api/v1/leave-amendments/{revision_id}/actions` with the current
+`proposal_ref`, observed `sequence` and an `action` object. For example,
+a Creator can send `{"kind":"approved"}` as the action. Incident actions
+also require `incident_ref` and `evidence_ref` UUIDs. A repeat of the same
+command at the same position returns the previous receipt. Refresh on 409.
+
+| Action | Effect |
+| --- | --- |
+| approved / rejected | Allow or block publication of this revision. |
+| published | Update the published_leave_policies catalog view through the immutable event. |
+| proposed / declined | Keep the incident inactive. |
+| confirmed / retained | Activate the incident or clear its dispute. |
+| disputed | Keep the confirmed link active while flagging the dispute. |
+| revoked | Exclude the link from future warnings after projection. |
+
+The policy catalog records publication. Serving the revision through retrieval
+still requires the separate indexing and effective-date checks. No graph or
+vector consumer is enabled here. The worker entry point
+`backend.workers.decision_outbox.dispatch_one(consume)` claims one ready event.
+Consumers must use the supplied transaction for local effects and deduplicate
+external deliveries by tenant and event ID. Failed attempts retry after 30
+seconds on a subsequent invocation. Leave events pending until a consumer
+is configured.
+
+## Selective backfill (migration 5)
+
+The review API and [projection selector](../../backend/ingestion/decision_projection.py)
+share one eligibility rule. Include disagreements, explicit escalations, Creator
+approvals and rejections, and active incident links. Disputed links remain
+active. Revoking the last link removes a trace unless another reason qualifies it.
+Publication, a missing legacy classification or an incident proposal alone
+does not qualify a decision.
+
+A trusted outcome producer can classify an outcome as `override`, `exception`
+or `significant` using the optional `outcome_class` field. Unclassified
+outcomes keep their original wire format. This field grants no approval
+authority and does not validate an incident link.
+
+For tenant replay, iterate `eligible_traces(db, tenant_id)` inside a transaction.
+Each tuple contains the entire ordered history, including the original evidence
+IDs. For incremental delivery, use `dispatch_one(projection_consumer(replace))`.
+The callback receives the connection, tenant ID, decision ID and current history.
+Replace by tenant and decision, or remove the entry for an empty tuple. An
+outbox notification triggers a fresh read even if the event is old. The
+transactional consumer must raise on failure. No external store is enabled here.
