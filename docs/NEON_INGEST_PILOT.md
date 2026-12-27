@@ -1,6 +1,6 @@
 # Neon-backed ingestion pilot deployment
 
-This deployment profile is a single-workspace, single-host pilot. It is not host-loss resilient: successful source files are deleted, and Chroma/Neo4j volumes have no backup in this release.
+This deployment profile is a single-workspace, single-host pilot. Encrypted cold backup/restore tooling and configurable successful-source retention are implemented; off-host scheduling and real host-loss acceptance remain unverified. See [P0 release gates](PRODUCTION_P0.md).
 
 ## Required inputs
 
@@ -13,9 +13,9 @@ This deployment profile is a single-workspace, single-host pilot. It is not host
 
 Run the direct migration against a disposable Neon branch first. Verify the schema and rollback strategy before applying it to the production branch. Use `infra/docker-compose.prod.yml` by itself; **do not combine it with the development Compose file**. The production profile publishes only 443 and contains no source-code bind mounts or Uvicorn reload. Its Caddy edge routes API traffic through OAuth2 Proxy, and FastAPI checks the allowed group again for API calls.
 
-The API streams at most 100 MiB into a temporary file, verifies PDF/DOCX/TXT form, reserves active-source capacity, writes the private object, and returns `202` with `doc_id` and a status URL. Postgres holds status and outbox intent even if Redis is unavailable. Celery Beat dispatches and reconciles jobs. Two ingest worker processes cap active processing; the control queue remains separate. Successful originals are deleted; failed originals expire after 24 hours. Direct browser-to-Neon multipart is **not enabled**.
+The API streams at most 100 MiB into a temporary file, verifies PDF/DOCX/TXT form, reserves source capacity, writes the private object, and returns `202` with `doc_id` and a status URL. Postgres holds status and outbox intent even if Redis is unavailable. Celery Beat dispatches and reconciles jobs. Two ingest worker processes cap active processing; the control queue remains separate. Successful originals are retained for 30 days by default; failed originals expire after 24 hours. Retained sources count toward the object-storage ceiling. Direct browser-to-Neon multipart is **not enabled**.
 
-Entity extraction requires a valid response containing both entity and relationship arrays. Explicit empty arrays are allowed; provider failures and malformed responses enter the bounded task retry path. If retries are exhausted, durable status is `failed` with `error_code=extraction_failed`, and the source remains subject to failed-source retention. Chroma or lexical writes may already have occurred before extraction fails, so the terminal failure does not imply rollback or absence of partial indexed data.
+Entity extraction requires a valid response containing both entity and relationship arrays. Explicit empty arrays are allowed; provider failures and malformed responses enter the bounded task retry path. If retries are exhausted, durable status is `failed` with `error_code=extraction_failed`, and the source remains subject to failed-source retention. Partial index data can remain physically present, but production retrieval admits only committed, validated documents from the workspace catalog across all channels. Durable attempts fence stale workers and remain bounded across reconciliation/replay.
 
 ## Verification still required before public release
 

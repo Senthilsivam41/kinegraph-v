@@ -46,6 +46,7 @@ import numpy as np
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+_RAGAS_IMPORT_ERROR = None
 
 try:
     from datasets import Dataset
@@ -58,11 +59,12 @@ try:
         faithfulness,
     )
     _RAGAS_AVAILABLE = True
-except ImportError:
+except ImportError as exc:
     _RAGAS_AVAILABLE = False
+    _RAGAS_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
     logger.warning(
-        "ragas is not installed; accepted evaluation is unavailable. "
-        "Install the pinned requirements to enable it."
+        "RAGAS dependencies could not be imported; accepted evaluation is unavailable: %s",
+        _RAGAS_IMPORT_ERROR,
     )
 
 try:
@@ -286,7 +288,7 @@ class RAGASEvaluator:
 
     def _setup(self) -> None:
         if not _RAGAS_AVAILABLE:
-            self._setup_error = "ragas and datasets are not installed"
+            self._setup_error = _RAGAS_IMPORT_ERROR or "ragas and datasets are not installed"
             return
         if not _OPENAI_AVAILABLE:
             self._setup_error = (
@@ -1665,6 +1667,14 @@ if __name__ == "__main__":
         report["summary"]["overall_composite_score"],
         working_tree_clean=True,
         candidate_provenance_completeness=1.0,
+        run_identity={
+            "git_revision": run_git_revision,
+            "dataset_sha256": audit_validation.effective_dataset_sha256,
+            "reference_audit_sha256": audit_validation.audit_sha256,
+            "corpus_sha256": args.corpus_sha256,
+            "profile": profile.name,
+            "models": manifest["models"],
+        },
     )
     write_manifest(manifest_path, manifest)
     print(f"\nResults saved to {results_path}")

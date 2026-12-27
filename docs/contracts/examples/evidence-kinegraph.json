@@ -1,0 +1,98 @@
+{
+  "schema_version": "portfolio.evidence.v0.1",
+  "event_id": "00000000-0000-4000-8000-000000000001",
+  "run_id": "00000000-0000-4000-8000-000000000002",
+  "trace_id": "11111111111111111111111111111111",
+  "root_span_id": "1111111111111111",
+  "query_id": "00000000-0000-4000-8000-000000000003",
+  "producer": {
+    "product": "kinegraph",
+    "environment": "contract-fixture",
+    "execution_kind": "fixture"
+  },
+  "revision": {
+    "repository": "https://github.com/Senthilsivam41/kinegraph-v",
+    "commit": "1bdad585fe033801243386f80790e12d8dd84b98",
+    "dirty": false,
+    "patch_sha256": null
+  },
+  "inputs": {
+    "dataset_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "corpus_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "configuration": {
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "resolved": {
+      "max_results": 5,
+      "enable_hyde_fallback": false
+    }
+  },
+  "route": {
+    "requested": "hybrid",
+    "effective": "vector",
+    "reason_code": "fixture_mode_downgrade"
+  },
+  "timing": {
+    "duration_ms": 125,
+    "completed_at": "2026-10-23T12:00:00Z"
+  },
+  "outcome": "success",
+  "accounting_complete": false,
+  "model_calls": [
+    {
+      "call_id": "2222222222222222",
+      "operation": "chat",
+      "provider": null,
+      "requested_model": "fixture-model",
+      "effective_model": null,
+      "tokens": {
+        "status": "missing",
+        "input": null,
+        "output": null
+      },
+      "cost": {
+        "status": "unknown",
+        "usd": null,
+        "pricing_ref": null
+      },
+      "duration_ms": 50,
+      "retry_index": 0
+    }
+  ],
+  "quality": [
+    {
+      "metric": "citation_validation",
+      "evaluator": "fixture-citation-check",
+      "version": "v1",
+      "kind": "proxy",
+      "status": "available",
+      "value": 1,
+      "unit": "ratio"
+    }
+  ],
+  "provenance": {
+    "status": "partial",
+    "evidence_count": 2,
+    "manifest_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "manifest_ref": "fixture:manifest:retrieval"
+  },
+  "recovery": {
+    "status": "recovered",
+    "attempts": 1,
+    "policy_ref": "fixture:recovery:v1"
+  },
+  "gates": {
+    "policy_ref": "fixture:retrieval:v1",
+    "verdict": "unknown",
+    "checks": [
+      {
+        "id": "usage_complete",
+        "required": true,
+        "status": "unknown",
+        "metric_ref": null,
+        "comparator": null,
+        "threshold": null
+      }
+    ]
+  }
+}

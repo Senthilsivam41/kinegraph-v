@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "b709ab9187266c73531b8df1b144c707b1fee097",
-    "indexed_at": "2026-09-08T03:03:37Z",
+    "commit": "997d976759fd0cfb25f24a4b24ace8c80405b310",
+    "indexed_at": "2026-12-27T16:28:46Z",
     "project": "Users-sendils-work-repo-kinetic-v-kinegraph-v",
-    "nodes": 58023,
-    "edges": 286097,
-    "original_size": 672792576,
-    "compressed_size": 41100459,
+    "nodes": 10953,
+    "edges": 21971,
+    "original_size": 436994048,
+    "compressed_size": 4142193,
     "compression_level": 3
 }

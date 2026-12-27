@@ -1,0 +1,807 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:portfolio:evidence:v0.1",
+  "title": "Shared Evidence Contract v0.1 (draft)",
+  "description": "Structural contract only; see docs/EVIDENCE_CONTRACT.md for required semantic checks, privacy policy, gate truth table and payload byte limits.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "run_id",
+    "trace_id",
+    "root_span_id",
+    "query_id",
+    "producer",
+    "revision",
+    "inputs",
+    "configuration",
+    "route",
+    "timing",
+    "outcome",
+    "accounting_complete",
+    "model_calls",
+    "quality",
+    "provenance",
+    "recovery",
+    "gates"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "portfolio.evidence.v0.1"
+    },
+    "event_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "run_id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+    },
+    "root_span_id": {
+      "type": "string",
+      "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+    },
+    "query_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/uuid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "producer": {
+      "$ref": "#/$defs/producer"
+    },
+    "revision": {
+      "$ref": "#/$defs/revision"
+    },
+    "inputs": {
+      "$ref": "#/$defs/inputs"
+    },
+    "configuration": {
+      "$ref": "#/$defs/configuration"
+    },
+    "route": {
+      "$ref": "#/$defs/route"
+    },
+    "timing": {
+      "$ref": "#/$defs/timing"
+    },
+    "outcome": {
+      "enum": [
+        "success",
+        "failure",
+        "cancelled"
+      ]
+    },
+    "accounting_complete": {
+      "type": "boolean"
+    },
+    "model_calls": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/model_call"
+      },
+      "maxItems": 32
+    },
+    "quality": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/quality"
+      },
+      "maxItems": 32
+    },
+    "provenance": {
+      "$ref": "#/$defs/provenance"
+    },
+    "recovery": {
+      "$ref": "#/$defs/recovery"
+    },
+    "gates": {
+      "$ref": "#/$defs/gates"
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "dirty",
+        "patch_sha256"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 256
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "patch_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "dirty": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "patch_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "patch_sha256": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "product",
+        "environment",
+        "execution_kind"
+      ],
+      "properties": {
+        "product": {
+          "enum": [
+            "kinegraph",
+            "dual-router"
+          ]
+        },
+        "environment": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "execution_kind": {
+          "enum": [
+            "live",
+            "simulated",
+            "fixture"
+          ]
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_sha256",
+        "corpus_sha256"
+      ],
+      "properties": {
+        "dataset_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "corpus_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256",
+        "resolved"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "resolved": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "integer",
+              "boolean",
+              "null"
+            ],
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "effective",
+        "reason_code"
+      ],
+      "properties": {
+        "requested": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duration_ms",
+        "completed_at"
+      ],
+      "properties": {
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "input",
+        "output"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "measured",
+            "missing"
+          ]
+        },
+        "input": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "measured"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "input": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "input": {
+                "type": "null"
+              },
+              "output": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "usd",
+        "pricing_ref"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "estimated",
+            "provider_reported",
+            "unknown"
+          ]
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pricing_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "usd": {
+                "type": "null"
+              },
+              "pricing_ref": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "usd": {
+                "type": "number",
+                "minimum": 0
+              },
+              "pricing_ref": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "model_call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "operation",
+        "provider",
+        "requested_model",
+        "effective_model",
+        "tokens",
+        "cost",
+        "duration_ms",
+        "retry_index"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested_model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective_model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/cost"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "evaluator",
+        "version",
+        "kind",
+        "status",
+        "value",
+        "unit"
+      ],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "evaluator": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "kind": {
+          "enum": [
+            "proxy",
+            "deterministic",
+            "judge"
+          ]
+        },
+        "status": {
+          "enum": [
+            "available",
+            "missing"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "available"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "number"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "evidence_count",
+        "manifest_sha256",
+        "manifest_ref"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "evidence_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "attempts",
+        "policy_ref"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "not_needed",
+            "recovered",
+            "exhausted",
+            "unknown"
+          ]
+        },
+        "attempts": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "required",
+        "status",
+        "metric_ref",
+        "comparator",
+        "threshold"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "unknown",
+            "not_applicable"
+          ]
+        },
+        "metric_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "enum": [
+                "gte",
+                "lte",
+                "eq"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_ref",
+        "verdict",
+        "checks"
+      ],
+      "properties": {
+        "policy_ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:/@+-]{1,128}$"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail",
+            "unknown",
+            "not_applicable"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          },
+          "maxItems": 32
+        }
+      }
+    }
+  }
+}

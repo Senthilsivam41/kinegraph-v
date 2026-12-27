@@ -1,0 +1,73 @@
+# Disposable recovery drill only. No production endpoints or provider credentials.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: p0
+      POSTGRES_PASSWORD: p0-disposable-test-password
+      POSTGRES_DB: p0source
+    ports: ["127.0.0.1::5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "p0", "-d", "p0source"]
+      interval: 2s
+      retries: 30
+  s3:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    environment:
+      MINIO_ROOT_USER: p0-test-access-key
+      MINIO_ROOT_PASSWORD: p0-disposable-object-password
+    command: ["server", "/data", "--certs-dir", "/certs"]
+    volumes: ["${P0_CERTS_DIR:?Set disposable TLS certificate directory}:/certs:ro"]
+    ports: ["127.0.0.1::9000"]
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis_data:/data"]
+    ports: ["127.0.0.1::6379"]
+  chroma:
+    image: chromadb/chroma:0.5.20
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    volumes: ["chroma_data:/chroma/chroma"]
+    ports: ["127.0.0.1::8000"]
+  neo4j:
+    image: neo4j:5.16-community
+    environment:
+      NEO4J_AUTH: neo4j/p0-disposable-graph-password
+      NEO4J_server_memory_heap_max__size: 512M
+    volumes: ["neo4j_data:/data"]
+    ports: ["127.0.0.1::7687"]
+  app:
+    image: ${P0_APP_IMAGE:-kinegraph-p0-app:local}
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    environment:
+      OPENAI_API_KEY: p0-no-provider-calls
+      NEO4J_PASSWORD: p0-disposable-graph-password
+      INGEST_MIGRATION_DATABASE_URL: postgresql+psycopg://p0:p0-disposable-test-password@postgres:5432/${P0_DATABASE:-p0source}
+      INGEST_DATABASE_URL: postgresql+psycopg://p0:p0-disposable-test-password@postgres:5432/${P0_DATABASE:-p0source}
+      NEON_S3_ENDPOINT: https://s3:9000
+      NEON_S3_BUCKET: ${P0_BUCKET:-source}
+      NEON_S3_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: p0-test-access-key
+      AWS_SECRET_ACCESS_KEY: p0-disposable-object-password
+      AWS_CA_BUNDLE: /certs/public.crt
+    volumes:
+      - ../backend:/app/backend:ro
+      - ../scripts:/app/scripts:ro
+      - ${P0_CERTS_DIR:?Set disposable TLS certificate directory}:/certs:ro
+      - document_cache:/app/data
+      - caddy_data:/unused/caddy-data
+      - caddy_config:/unused/caddy-config
+volumes:
+  chroma_data:
+  neo4j_data:
+  redis_data:
+  document_cache:
+  caddy_data:
+  caddy_config:
+networks:
+  default:
+    name: ${P0_NETWORK:-kinegraph-p0-drill}

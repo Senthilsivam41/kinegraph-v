@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     NEON_S3_BUCKET: Optional[str] = None
     NEON_S3_REGION: str = "us-east-2"
     INGEST_ACTIVE_OBJECT_LIMIT_BYTES: int = Field(default=4 * 1024**3, ge=1)
+    INGEST_SOURCE_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
     OIDC_ISSUER_URL: Optional[str] = None
     OIDC_AUDIENCE: Optional[str] = None
     OIDC_JWKS_URL: Optional[str] = None
@@ -46,6 +47,9 @@ class Settings(BaseSettings):
     
     # OpenAI
     OPENAI_API_KEY: str
+    EMBEDDING_API_KEY: Optional[str] = None
+    EMBEDDING_BASE_URL: Optional[str] = None
+    EMBEDDING_MODEL: str = "text-embedding-ada-002"
     # OpenAI-compatible model routing. The default is served through OpenRouter
     # when OPENAI_API_KEY is an OpenRouter key (sk-or-...).
     LLM_MODEL: str = "qwen/qwen3.6-27b"
@@ -56,6 +60,8 @@ class Settings(BaseSettings):
     CHROMA_COLLECTION_NAME: str = "kinetic_vectors"
     
     # Neo4j
+    DECISION_RISK_ENABLED: bool = False
+    DECISION_RISK_MAX_LAG_SECONDS: int = Field(default=300, ge=0)
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = Field(min_length=16)

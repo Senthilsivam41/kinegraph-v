@@ -35,15 +35,15 @@ def client(decision_catalog, monkeypatch):
         store._engine.cache_clear()
 
 
-def seed(db, tenant="workspace", actor=ACTOR, current=True, impact="uncertain", limits=False, policy=None):
+def seed(db, tenant="workspace", actor=ACTOR, current=True, impact="uncertain", limits=False, policy=None, context=None):
     revision, proposal = uuid4(), uuid4()
     db.execute("""
         INSERT INTO leave_amendments (
             tenant_id, revision_id, policy_id, policy_version, maintainer_id, amendment_summary,
             impact_assessment, proposal_ref, context_refs, is_current, impact, within_limits
         ) VALUES (%s, %s, %s, 'v2.3', %s, 'Increase annual leave from 20 to 25 days',
-                  'No payroll dependency identified.', %s, ARRAY[gen_random_uuid()], %s, %s, %s)
-    """, (tenant, revision, policy or uuid4(), actor, proposal, current, impact, limits))
+                  'No payroll dependency identified.', %s, ARRAY[%s], %s, %s, %s)
+    """, (tenant, revision, policy or uuid4(), actor, proposal, context or uuid4(), current, impact, limits))
     return f"{PATH}/{revision}/confirm", {"proposal_ref": str(proposal)}
 
 
@@ -293,3 +293,185 @@ def test_only_classified_outcomes_promote_routine_reviews(client, decision_catal
     with store._engine().begin() as conn:
         assert bool(list(eligible_traces(conn, "workspace"))) == bool(classification)
     assert client.get(PATH+"/lifecycle").json()[0]["projection_eligible"] == bool(classification)
+
+
+@pytest.mark.parametrize("failed", ["graph", "vector"])
+def test_projection_gap(client, decision_catalog, failed):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from backend.ingestion import store
+    from backend.workers.decision_projections import deliver, lag_seconds
+
+    db, _ = decision_catalog
+    engine = store._engine()
+    for _ in range(2):
+        path, body = seed(db)
+        assert client.post(path, json=body).status_code == 200
+    good = SimpleNamespace(name="vector" if failed == "graph" else "graph", replace=Mock())
+    bad = SimpleNamespace(name=failed, replace=Mock(side_effect=[RuntimeError(), None, None]))
+    args = engine, "workspace"
+    with pytest.raises(RuntimeError):
+        deliver(*args, bad)
+    assert deliver(*args, bad)
+    assert deliver(*args, good) and deliver(*args, good)
+    assert lag_seconds(*args, failed) > 0 and lag_seconds(*args, good.name) == 0
+    assert not deliver(*args, bad)
+    db.execute("UPDATE decision_outbox SET graph_retry=NULL, vector_retry=NULL")
+    assert deliver(*args, bad) and not deliver(*args, good)
+    assert good.replace.call_count == 2 and lag_seconds(*args, failed) == 0
+    from sqlalchemy.exc import SQLAlchemyError
+    offline = Mock()
+    offline.connect.side_effect = SQLAlchemyError()
+    assert lag_seconds(offline, "workspace", failed) is None
+    assert db.execute("SELECT DISTINCT state FROM decision_outbox").fetchall() == [("dispatched",)]
+
+
+def test_private_projections(client, decision_catalog, monkeypatch):
+    import os
+    if not os.getenv("DECISION_TEST_PASSWORD"):
+        pytest.skip("Requires disposable local Neo4j on port 19787")
+    import chromadb
+    from chromadb.config import Settings
+    from backend.ingestion import store
+    from backend.ingestion.auth import Reviewer
+    from backend.services.decision_stores import DecisionGraph, DecisionVectors
+    from backend.workers.decision_projections import deliver, rebuild, withdraw_evidence
+
+    db, _ = decision_catalog
+    engine = store._engine()
+    tenant = "workspace"
+    actor = Reviewer(tenant, ACTOR, True, False)
+    from backend.core.config import settings
+    with pytest.raises(ValueError, match="dedicated"):
+        DecisionGraph(settings.NEO4J_URI, "neo4j", "unused")
+    graph = DecisionGraph("bolt://127.0.0.1:19787", "neo4j", os.environ["DECISION_TEST_PASSWORD"])
+    vectors = DecisionVectors(chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False)),
+                              lambda s: [1., 0., 0.])
+    path, body = seed(db, impact="nonfinancial", limits=True)
+    assert client.post(path, json=body).status_code == 200
+    decision = db.execute("SELECT decision_id FROM decision_events").fetchone()[0]
+    from types import SimpleNamespace
+    from backend.ingestion import risk
+    from backend.services import chroma_service
+
+    monkeypatch.setenv("DECISION_NEO4J_URI", "bolt://127.0.0.1:19787")
+    monkeypatch.setenv("DECISION_NEO4J_USER", "neo4j")
+    monkeypatch.setenv("DECISION_NEO4J_PASSWORD", os.environ["DECISION_TEST_PASSWORD"])
+    monkeypatch.setattr(chroma_service, "ChromaService", lambda: SimpleNamespace(
+        client=vectors.client, embeddings=SimpleNamespace(embed_query=vectors.embed), close=lambda: None))
+    current = dict(revision_id=uuid4(), policy_id=uuid4(), policy_version="v3", impact="nonfinancial",
+                   context_refs=db.execute("SELECT context_refs FROM decision_events").fetchone()[0])
+    refs = dict(incident_ref=str(uuid4()), evidence_ref=str(uuid4()))
+    try:
+        with engine.connect() as conn:
+            def read(user=actor):
+                return graph.evidence(conn, user, decision), vectors.search(conn, user, "leave")
+
+            for seq, kind in enumerate(["proposed", "confirmed", "disputed", "revoked"], 1):
+                assert act(client, path, body, seq, kind, seq % 2 == 0, **refs).status_code == 200
+                for target in (graph, vectors):
+                    assert deliver(engine, tenant, target)
+                cases = risk.candidates(conn, actor, current)
+                if seq in (1, 4):
+                    assert not cases
+                    assert read() == ([], [])
+                    continue
+                assert cases[0]["outcomes"] == [dict(state=kind, ref=refs["incident_ref"])]
+                assert not risk.candidates(conn, actor, dict(current, context_refs=[uuid4()]))
+                edges, matches = read()
+                assert len(matches) == 1 and matches[0]["sequence"] == seq + 1
+                assert [e["state"] for e in edges if e["kind"] == "CAUSED_OUTCOME"] == [kind]
+                assert read(actor._replace(tenant_id="other")) == ([], [])
+                assert read(actor._replace(actor_id=uuid4())) == ([], [])
+                for target in (graph, vectors):
+                    rebuild(engine, tenant, target)
+                assert read() == (edges, matches)
+            # Redelivery of just the original event cannot undo revocation.
+            db.execute("UPDATE decision_outbox SET graph_at=NULL,vector_at=NULL WHERE event_id IN "
+                       "(SELECT event_id FROM decision_events WHERE sequence=1)")
+            for target in (graph, vectors):
+                assert deliver(engine, tenant, target)
+            assert read() == ([], [])
+            path, body = seed(db, context=decision)
+            assert client.post(path, json=body).status_code == 200
+            decision, ref = db.execute("SELECT decision_id,context_refs[1] FROM decision_events WHERE escalated").fetchone()
+            for target in (graph, vectors):
+                assert deliver(engine, tenant, target)
+            assert all(read())
+            assert any(e["kind"] == "PRECEDENT_OF" for e in read()[0])
+            assert "payroll" not in vectors._collection(tenant).get()["documents"][0]
+            before = counts(db)
+            withdraw_evidence(engine, tenant, ref)
+            assert read() == ([], [])
+            for target in (graph, vectors):
+                assert deliver(engine, tenant, target)
+                assert not deliver(engine, tenant, target)
+                rebuild(engine, tenant, target)
+            assert counts(db) == before and read() == ([], [])
+            assert vectors._collection(tenant).count() == 0
+            assert not graph.driver.execute_query("MATCH (n {tenant:$t}) RETURN n", t=tenant).records
+            assert all(r["proposal_ref"] != body["proposal_ref"] for r in client.get(PATH+"/lifecycle").json())
+    finally:
+        graph.driver.close()
+
+
+@pytest.mark.parametrize("state", ["active", "challenge", "advisory", "unavailable", "no-match"])
+def test_risk_receipt(client, decision_catalog, monkeypatch, caplog, state):
+    from backend.ingestion import store, risk
+    from backend.workers import decision_projections
+
+    db, _ = decision_catalog
+    previous, proposal = seed(db)
+    assert client.post(previous, json=proposal).status_code == 200
+    decision, ref = db.execute("SELECT decision_id,context_refs[1] FROM decision_events").fetchone()
+    path, body = seed(db, impact="nonfinancial", limits=True, context=ref)
+    monkeypatch.setattr(store.settings, "DECISION_RISK_ENABLED", True)
+    monkeypatch.setattr(decision_projections, "lag_seconds", lambda *args: 301 if state == "advisory" else 300)
+
+    def lookup(*args):
+        if state == "unavailable":
+            raise TimeoutError("private text")
+        if state == "no-match":
+            return []
+        return [dict(decision=str(decision), outcomes=[dict(state="disputed", ref=str(ref))])]
+
+    monkeypatch.setattr(risk, "candidates", lookup)
+    review = next(r for r in client.get(PATH+"/lifecycle").json() if r["status"] == "pending")
+    snapshot = review["risk"]
+    assert snapshot["state"] == ("active" if state == "challenge" else state)
+    if state == "unavailable":
+        assert "Historical risk check unavailable" in caplog.text and "private text" not in caplog.text
+    assert client.post(path, json=body).status_code == 409
+    assert client.post(path, json=dict(body, review_id=str(uuid4()))).status_code == 409
+    body["review_id"] = snapshot["review_id"]
+    if state == "active":
+        assert client.post(path, json=dict(body, reason="  ")).status_code == 422
+        assert client.post(path, json=dict(body, risk={"state": "advisory"})).status_code == 422
+        body["reason"] = "The change excludes payroll."
+    if state == "challenge":
+        body["evidence_ref"] = str(uuid4())
+    receipt = client.post(path, json=body)
+    assert receipt.status_code == 200
+    assert client.post(path, json=body).json() == receipt.json()
+    saved, reason, escalation = db.execute(
+        "SELECT risk_snapshot,reassessment_reason,escalated FROM decision_events WHERE event_id=%s",
+        (receipt.json()["event_id"],)).fetchone()
+    assert saved == snapshot and reason == body.get("reason") and escalation == (state == "challenge")
+    creator = client.get(PATH+"/lifecycle", headers=CREATOR).json()
+    assert next(r for r in creator if r["revision_id"] == review["revision_id"])["risk"]["state"] == snapshot["state"]
+    url = PATH + "/precedents/" + str(decision)
+    db.execute("""INSERT INTO ingest_documents
+        (doc_id,owner_sub,content_sha256,source_key,file_name,kind,size_bytes,state,stage,expires_at)
+        VALUES (%s,'workspace',%s,%s,'policy.txt','text',5,'done','done',now()+interval '1 hour')""",
+        (ref, 'a'*64, f"uploads/{ref}"))
+    monkeypatch.setattr("backend.ingestion.objects.download_source",
+                        lambda key, target, digest: target.write_bytes(b"leave"))
+    assert client.get(url, headers=CREATOR).json()["documents"] == [dict(id=str(ref), name="policy.txt")]
+    download = url + "/documents/" + str(ref)
+    assert client.get(download).content == b"leave"
+    assert client.get(download, headers={"X-Forwarded-User": "another"}).status_code == 404
+    assert client.get(url + "/documents/" + str(uuid4())).status_code == 404
+    assert client.get(url, headers={"X-Forwarded-User": "another"}).status_code == 404
+    decision_projections.withdraw_evidence(store._engine(), "workspace", ref)
+    assert client.get(url).status_code == 404
+    assert client.get(download).status_code == 404

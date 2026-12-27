@@ -57,6 +57,7 @@ data/chunks/
 data/documents/
 
 # Evaluation results & caches
+/results/
 reports/traversal_sweeps/
 eval_results.csv
 *eval_results.csv

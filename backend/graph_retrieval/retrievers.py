@@ -18,42 +18,7 @@ from neo4j import GraphDatabase
 logger = logging.getLogger(__name__)
 
 
-def metadata_matches(metadata: Dict[str, Any] | None, filters: Dict[str, Any] | None) -> bool:
-    """Return whether graph metadata satisfies the same equality filters as Chroma.
-
-    Missing fields and unsupported operators fail closed so out-of-scope
-    evidence cannot enter graph candidate selection.
-    """
-    if not filters:
-        return True
-    return _match_where(metadata or {}, filters)
-
-
-def _match_where(metadata: Dict[str, Any], clause: Any) -> bool:
-    if not isinstance(clause, dict) or not clause:
-        return False
-    if "$and" in clause:
-        parts = clause["$and"]
-        return isinstance(parts, list) and all(_match_where(metadata, part) for part in parts)
-    if "$or" in clause:
-        parts = clause["$or"]
-        return isinstance(parts, list) and bool(parts) and any(_match_where(metadata, part) for part in parts)
-    for key, expected in clause.items():
-        if not isinstance(key, str) or key.startswith("$"):
-            return False
-        actual = metadata.get(key)
-        if isinstance(expected, dict):
-            if "$eq" in expected and actual != expected["$eq"]:
-                return False
-            if "$ne" in expected and actual == expected["$ne"]:
-                return False
-            if "$in" in expected and actual not in list(expected["$in"]):
-                return False
-            if not any(operator in expected for operator in ("$eq", "$ne", "$in")):
-                return False
-        elif actual != expected:
-            return False
-    return True
+from backend.core.metadata_filters import metadata_matches
 
 
 def contextualize_graph_result(content: str, metadata: Dict[str, Any]) -> str:
@@ -97,6 +62,29 @@ class ComposedGraphRetriever:
         self.multi_hop_retriever = MultiHopGraphRetriever(
             self.neo4j_driver, max_hops=max_hops, strategy=traversal_strategy
         )
+
+    def _scoped_results(self, results: List[Dict[str, Any]], filters: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Rehydrate scoped evidence; entity descriptions can mix source documents."""
+        candidates = {}
+        for result in results:
+            metadata = result.get("metadata") or {}
+            ids = metadata.get("parent_context_chunk_ids") or [result.get("id")]
+            for chunk_id in ids:
+                if chunk_id:
+                    candidates.setdefault(str(chunk_id), result)
+        if not candidates:
+            return []
+        collection = self.chroma_service.get_or_create_collection()
+        scoped = {}
+        ids = list(candidates)
+        for offset in range(0, len(ids), 64):
+            payload = collection.get(ids=ids[offset:offset + 64], where=filters,
+                                     include=["documents", "metadatas"])
+            for chunk_id, content, metadata in zip(payload["ids"], payload["documents"], payload["metadatas"]):
+                if content and metadata_matches(metadata, filters):
+                    scoped[chunk_id] = {"id": chunk_id, "content": content, "metadata": metadata,
+                                        "score": candidates[chunk_id].get("score", 1.0), "source": "graph"}
+        return [scoped[chunk_id] for chunk_id in ids if chunk_id in scoped]
 
     def retrieve(
         self,
@@ -184,15 +172,17 @@ class ComposedGraphRetriever:
                         "source": "graph"
                     })
             unfiltered_count = len(formatted_results)
-            formatted_results = [
-                result for result in formatted_results
-                if metadata_matches(result.get("metadata"), filters)
-            ]
+            seed_results = formatted_results
+            if filters:
+                formatted_results = self._scoped_results(formatted_results, filters)
+                allowed_ids = {result["id"] for result in formatted_results}
+                seed_results = [result for result in seed_results if allowed_ids.intersection(
+                    (result.get("metadata") or {}).get("parent_context_chunk_ids") or [result.get("id")])]
             diagnostics["base_candidate_count"] = len(formatted_results)
-            diagnostics["metadata_filter_removed"] = unfiltered_count - len(formatted_results)
+            diagnostics["metadata_filter_removed"] = max(0, unfiltered_count - len(formatted_results))
                     
             seed_ids = []
-            for result in formatted_results:
+            for result in seed_results:
                 metadata = result["metadata"]
                 for key in ("id", "name", "entity_id", "vector_source_id"):
                     if metadata.get(key):
@@ -209,18 +199,15 @@ class ComposedGraphRetriever:
                 )
             except Exception as exc:
                 logger.warning("Multi-hop traversal failed; returning composed base results: %s", exc)
-                diagnostics["traversal_failure"] = f"{type(exc).__name__}: {exc}"[:500]
+                diagnostics["traversal_failure"] = "graph_traversal_unavailable"
                 traversal_results = []
             traversal_count = len(traversal_results)
-            traversal_results = [
-                result for result in traversal_results
-                if metadata_matches(result.get("metadata"), filters)
-            ]
+            if filters:
+                traversal_results = self._scoped_results(traversal_results, filters)
             diagnostics["traversal_candidate_count"] = len(traversal_results)
             diagnostics["metadata_filter_removed"] = (
                 diagnostics.get("metadata_filter_removed", 0)
-                + traversal_count
-                - len(traversal_results)
+                + max(0, traversal_count - len(traversal_results))
             )
             traversal_limit = min(len(traversal_results), max(1, n_results // 2))
             base_limit = max(0, n_results - traversal_limit)
@@ -230,8 +217,11 @@ class ComposedGraphRetriever:
             
         except Exception as e:
             logger.error("Error during composed graph retrieval: %s", e)
-            diagnostics["retrieval_failure"] = f"{type(e).__name__}: {e}"[:500]
+            diagnostics["retrieval_failure"] = "graph_retrieval_unavailable"
             return [], diagnostics
+        finally:
+            if filters:
+                diagnostics.pop("seed_node_ids", None)
 
     def close(self) -> None:
         if self._owns_driver:

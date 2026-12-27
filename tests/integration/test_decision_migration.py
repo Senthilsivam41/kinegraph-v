@@ -15,7 +15,7 @@ def application(decision_catalog):
         database.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
         database.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON decision_events TO {role}")
         database.execute(f"GRANT SELECT, INSERT, UPDATE, TRUNCATE ON decision_outbox TO {role}")
-        database.execute(f"GRANT TRUNCATE ON leave_amendments TO {role}")
+        database.execute(f"GRANT TRUNCATE ON leave_amendments, pending_risk_reviews TO {role}")
         database.execute(f"SET LOCAL ROLE {role}")
         yield database
 

@@ -46,7 +46,7 @@ class IncidentAction(_Contract):
 class OutcomeRecorded(_Contract):
     kind: Literal["outcome_recorded"]
     outcome_ref: UUID
-    outcome_class: Literal["override", "exception", "significant"] | None = None
+    outcome_class: Literal["override", "exception", "significant", "risk"] | None = None
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):

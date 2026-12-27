@@ -97,6 +97,10 @@ async def ingest_document(
             raise HTTPException(status_code=400, detail="Invalid metadata JSON")
         if not isinstance(metadata_dict, dict):
             raise HTTPException(status_code=400, detail="Metadata must be a JSON object")
+        reserved = {"id", "doc_id", "document_id", "chunk_id", "chunk_index", "owner_sub",
+                    "parent_context_chunk_ids", "parent_context_chunks_json", "triplet_source_id"}
+        if reserved.intersection(metadata_dict):
+            raise HTTPException(status_code=400, detail="Metadata contains reserved indexing fields")
     metadata_dict["original_file_name"] = original_name
 
     # Store under a server-generated name; the client filename is metadata only.
@@ -118,9 +122,9 @@ async def ingest_document(
     except HTTPException:
         file_path.unlink(missing_ok=True)
         raise
-    except Exception as e:
+    except Exception:
         file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail=f"Could not save file: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not save document")
 
     if settings.INGEST_DATABASE_URL:
         from backend.ingestion import objects, store

@@ -3,7 +3,7 @@
 ## 1. Overview & Objective
 This historical feature request proposes a self-hosted **LiteParse Server** for local PDF parsing. Parsing alone can run locally; subsequent embedding and entity extraction use configured providers and may transmit document content externally and incur API charges. The pipeline as a whole is not guaranteed to be offline or private.
 
-Knowledge Graph (GraphRAG) creation relies heavily on structural semantic accuracy. Traditional parsers frequently scramble multi-column text and strip table formats, resulting in corrupted graph entities and malformed relationships. Integrating LiteParse allows the ingestion pipeline to parse complex documents natively into clean, structural **Markdown** locally without data leaving the host boundary or incurring cloud API costs.
+Knowledge Graph (GraphRAG) creation relies heavily on structural semantic accuracy. Traditional parsers frequently scramble multi-column text and strip table formats, resulting in corrupted graph entities and malformed relationships. LiteParse performs the parsing stage locally. Subsequent embedding and entity extraction follow the configured providers' data-handling and pricing policies.
 
 ---
 
@@ -131,7 +131,7 @@ Knowledge extraction loops require predictable markup blocks to properly map ent
 
 1. **Table Context Isolation:** Tables are isolated and output as clean standard Markdown syntax (`| Entity A | Relation | Entity B |`). When chunks are parsed by downstream agents, column values map directly back to their header semantic bounds rather than becoming space-separated anomalies.
 2. **Column Serialization Rectification:** Multipage columns are traced using absolute bounding box arrays via PDFium rather than sequential rendering layout text streams. This eliminates horizontal reading flaws that bind unrelated paragraphs together.
-3. **Data Security & Zero Operational Cost:** Because processing runs locally within the enterprise boundary, corporate files never leave the system. API usage charges are completely eliminated, removing throughput bottlenecks during large-scale document backfills.
+3. **Parsing locality and provider costs:** Local parsing avoids a cloud parsing service. It does not prevent document content from being sent to embedding or extraction providers, eliminate their API charges, or establish end-to-end confidentiality.
 
 ---
 

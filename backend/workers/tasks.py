@@ -74,6 +74,7 @@ async def _persist_document(
             raise RuntimeError("Failed to store documents in ChromaDB")
         logger.info("[Task %s] Stored in ChromaDB", task.request.id)
 
+        vectorless_saved = False
         try:
             vectorless_saved = await asyncio.to_thread(
                 _save_vectorless_document,
@@ -98,6 +99,8 @@ async def _persist_document(
                 "[Task %s] Failed to save chunks for Vectorless RAG",
                 task.request.id,
             )
+        if stage_callback and not vectorless_saved:
+            raise RuntimeError("Lexical persistence failed")
 
         if stage_callback:
             stage_callback("extracting")
@@ -119,9 +122,9 @@ async def _persist_document(
             doc_id=doc_id,
             content=text[:5000],
             metadata={
+                **metadata,
                 "file_name": file_name,
                 "total_chunks": len(chunks),
-                **metadata,
             },
             entities=entities,
             relationships=relationships,
@@ -211,10 +214,10 @@ def process_document(self, file_path: str, metadata: Dict[str, Any]) -> Dict[str
         chunk_metadata = []
         for record in records:
             chunk_meta = {
+                **metadata,
                 **record.to_metadata(),
                 "file_name": file_name,
                 "total_chunks": len(records),
-                **metadata,
             }
             chunk_metadata.append(chunk_meta)
         
@@ -290,18 +293,22 @@ def process_stored_document(self, doc_id: str) -> Dict[str, Any]:
     document = store.claim_document(doc_id)
     if document is None:
         return {"document_id": doc_id, "status": "already_claimed_or_terminal"}
+    attempt = document["attempt"]
+    if attempt > self.max_retries + 1:
+        store.fail_document(doc_id, "attempts_exhausted", attempt=attempt)
+        return {"document_id": doc_id, "status": "failed"}
     suffix = {"pdf": ".pdf", "docx": ".docx", "text": ".txt"}[document["kind"]]
     with tempfile.NamedTemporaryFile(prefix="kinegraph-ingest-", suffix=suffix, delete=False) as temporary:
         file_path = Path(temporary.name)
     try:
         objects.download_source(document["source_key"], file_path, document["content_sha256"])
-        store.set_stage(doc_id, "parsing")
+        store.set_stage(doc_id, "parsing", attempt=attempt)
         text = extract_document_text(str(file_path), document["kind"])
         if not text.strip():
             raise ValueError("Document contains no extractable text")
         if len(text) > settings.MAX_EXTRACTED_CHARACTERS:
             raise ValueError("Extracted text exceeds the configured limit")
-        store.set_stage(doc_id, "chunking")
+        store.set_stage(doc_id, "chunking", attempt=attempt)
         records = build_document_chunks(text, document_id=doc_id)
         if len(records) > settings.MAX_DOCUMENT_CHUNKS:
             raise ValueError("Document exceeds the configured chunk limit")
@@ -309,14 +316,14 @@ def process_stored_document(self, doc_id: str) -> Dict[str, Any]:
         chunk_ids = [record.chunk_id for record in records]
         metadata = {**document["metadata"], "original_file_name": document["file_name"]}
         chunk_metadata = [
-            {**record.to_metadata(), "file_name": document["file_name"],
-             "total_chunks": len(records), **metadata}
+            {**metadata, **record.to_metadata(), "document_id": doc_id,
+             "file_name": document["file_name"], "total_chunks": len(records)}
             for record in records
         ]
         entities, relationships, graph_write = _run_persist_document(
             self, doc_id=doc_id, file_name=document["file_name"], text=text,
             chunks=chunks, chunk_metadata=chunk_metadata, chunk_ids=chunk_ids,
-            metadata=metadata, stage_callback=lambda stage: store.set_stage(doc_id, stage),
+            metadata=metadata, stage_callback=lambda stage: store.set_stage(doc_id, stage, attempt=attempt),
         )
         enrichment = getattr(graph_write, "enrichment", None) or {}
         incomplete = list(enrichment.get("incomplete_entity_ids") or [])
@@ -327,29 +334,25 @@ def process_stored_document(self, doc_id: str) -> Dict[str, Any]:
             enriched_entity_ids=linked, incomplete_entity_ids=incomplete,
         )
         complete = bool(validation.get("complete"))
-        store.set_stage(doc_id, "finalizing")
+        store.set_stage(doc_id, "finalizing", attempt=attempt)
         store.finish_document(doc_id, validation=validation, success=complete,
-                              error_code=None if complete else "index_incomplete")
-        if complete:
-            try:
-                objects.delete_source(document["source_key"])
-                store.clear_source(doc_id)
-            except Exception:
-                logger.exception("Source cleanup pending for document %s", doc_id)
+                              error_code=None if complete else "index_incomplete", attempt=attempt)
         return {"document_id": doc_id, "status": "done" if complete else "failed",
                 "total_chunks": len(chunks), "entities_count": len(entities),
                 "relationships_count": len(relationships), "validation": validation}
+    except store.LeaseLost:
+        return {"document_id": doc_id, "status": "superseded"}
     except ValueError:
         logger.exception("Permanent ingestion failure for %s", doc_id)
-        store.fail_document(doc_id, "invalid_document")
+        store.fail_document(doc_id, "invalid_document", attempt=attempt)
         raise
     except Exception as exc:
         logger.exception("Retryable ingestion failure for %s", doc_id)
-        if self.request.retries >= self.max_retries:
+        if self.request.retries >= self.max_retries or attempt >= self.max_retries + 1:
             error_code = "extraction_failed" if isinstance(exc, EntityExtractionError) else "processing_failed"
-            store.fail_document(doc_id, error_code)
+            store.fail_document(doc_id, error_code, attempt=attempt)
             raise
-        store.release_retry(doc_id)
+        store.release_retry(doc_id, attempt=attempt)
         raise self.retry(exc=exc)
     finally:
         file_path.unlink(missing_ok=True)

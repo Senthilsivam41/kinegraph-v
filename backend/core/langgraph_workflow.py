@@ -524,9 +524,8 @@ class HybridRAGWorkflow:
             compatibility_decision = "benchmark profile requires requested mode"
 
         logger.info(
-            "[IntentRouter] query=%r intent=%s mode=%s→%s policy=%s rewritten=%r",
-            state["query"][:60], intent, state["mode"].value,
-            effective_mode.value, execution_plan.policy, rewritten[:60],
+            "[IntentRouter] intent=%s mode=%s→%s policy=%s",
+            intent, state["mode"].value, effective_mode.value, execution_plan.policy,
         )
 
         state["intent"] = intent
@@ -676,7 +675,7 @@ class HybridRAGWorkflow:
                 filters=state.get("filters"),
             )
         except Exception as exc:
-            state.setdefault("retrieval_failures", {})["vector"] = f"{type(exc).__name__}: {exc}"[:500]
+            state.setdefault("retrieval_failures", {})["vector"] = sanitized_error_code(exc)
             results = []
         state["vector_results"] = results
         state["graph_results"] = []
@@ -703,9 +702,9 @@ class HybridRAGWorkflow:
                 filters=state.get("filters"),
             )
         except Exception as exc:
-            state.setdefault("retrieval_failures", {})["graph"] = f"{type(exc).__name__}: {exc}"[:500]
+            state.setdefault("retrieval_failures", {})["graph"] = sanitized_error_code(exc)
             results = []
-            diagnostics = {"retrieval_failure": f"{type(exc).__name__}: {exc}"[:500]}
+            diagnostics = {"retrieval_failure": sanitized_error_code(exc)}
         state["graph_results"] = results
         state["vector_results"] = []
         state["lexical_results"] = []
@@ -752,7 +751,7 @@ class HybridRAGWorkflow:
                 logger.info("[VectorlessAgent] Retrieved %d chunks from local chunks", len(results))
         except Exception as e:
             logger.error("[VectorlessAgent] Failed vectorless retrieval: %s", e)
-            state.setdefault("retrieval_failures", {})["vectorless"] = f"{type(e).__name__}: {e}"[:500]
+            state.setdefault("retrieval_failures", {})["vectorless"] = sanitized_error_code(e)
 
         state["vector_results"] = results
         state["graph_results"] = []
@@ -838,7 +837,7 @@ class HybridRAGWorkflow:
                     )
                 except Exception as exc:
                     state.setdefault("retrieval_failures", {})["adaptive_graph"] = (
-                        f"{type(exc).__name__}: {exc}"[:500]
+                        sanitized_error_code(exc)
                     )
             else:
                 try:
@@ -859,7 +858,7 @@ class HybridRAGWorkflow:
                     )
                 except Exception as exc:
                     state.setdefault("retrieval_failures", {})["adaptive_vector"] = (
-                        f"{type(exc).__name__}: {exc}"[:500]
+                        sanitized_error_code(exc)
                     )
 
             if state.get("enable_lexical_fusion", False):
@@ -882,7 +881,7 @@ class HybridRAGWorkflow:
                     )
                 except Exception as exc:
                     state.setdefault("retrieval_failures", {})["adaptive_lexical"] = (
-                        f"{type(exc).__name__}: {exc}"[:500]
+                        sanitized_error_code(exc)
                     )
 
             state["initial_candidates"] = {
@@ -1319,10 +1318,7 @@ class HybridRAGWorkflow:
         query: str,
     ) -> List[Dict[str, Any]]:
         """One follow-up search on the channels already selected for this request."""
-        fetch_n = max(
-            state["max_results"],
-            state.get("candidate_pool_size") or state["max_results"],
-        )
+        fetch_n = max(state["max_results"], state.get("candidate_pool_size") or state["max_results"])
         mode = state.get("mode", QueryMode.HYBRID)
         found: List[Dict[str, Any]] = []
         if mode in (QueryMode.VECTOR, QueryMode.HYBRID):
@@ -1458,7 +1454,7 @@ class HybridRAGWorkflow:
             state["citation_validation"] = {
                 "structured_output_valid": False,
                 "reason": "generation_failed",
-                "error": str(exc),
+                "error": sanitized_error_code(exc),
                 "valid_chunk_ids": sorted(context_map),
             }
 

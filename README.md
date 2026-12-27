@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**A Production-Ready Hybrid RAG System**
+**A Hybrid RAG System**
 
 *Combining Vector Search (ChromaDB) and Graph Reasoning (Neo4j) with LangGraph Orchestration*
 
@@ -105,6 +105,11 @@ implemented and covered by automated tests. The repository also contains a
 proving that one experimental configuration is better than the defaults. The
 README therefore describes implemented behavior without claiming benchmark
 superiority.
+
+Production release remains gated on reviewed benchmark references, live quality
+acceptance, staging identity/storage checks and dependency remediation. P0
+implementation and local recovery evidence are tracked in
+[the production release gates](docs/PRODUCTION_P0.md).
 
 ## Quick start
 

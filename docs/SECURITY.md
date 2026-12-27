@@ -1,5 +1,10 @@
 # Security Configuration
 
+Production query responses and diagnostics use bounded failure codes instead of
+provider exception text. Docker builds exclude `.env` files and local runtime
+data. Source retention, backup encryption, publication scoping and remaining
+security release gates are documented in [PRODUCTION_P0.md](PRODUCTION_P0.md).
+
 ## Neo4j credentials
 
 Kinegraph does not ship a Neo4j password. Generate a unique value and keep it

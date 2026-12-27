@@ -70,6 +70,8 @@ class RatchetRun:
 
 
 def _score(value: Any, field: str = "ragas_composite_score") -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be numeric, not boolean")
     try:
         score = float(value)
     except (TypeError, ValueError) as exc:
@@ -162,6 +164,7 @@ def write_run_output(
     *,
     working_tree_clean: bool | None = None,
     candidate_provenance_completeness: float | None = None,
+    run_identity: Mapping[str, Any] | None = None,
 ) -> RatchetRun:
     rows = list(results)
     cases = tuple(
@@ -184,6 +187,7 @@ def write_run_output(
             **case.__dict__,
             "citation_contexts": citation_contexts,
             "citation_membership_ok": citation_membership_ok(case.answer, citation_contexts),
+            "ragas_failed": row.get("ragas_failed") is not False,
         })
     run = RatchetRun(_score(overall_composite_score), cases)
     payload: dict[str, Any] = {
@@ -198,6 +202,8 @@ def write_run_output(
         payload["working_tree_clean"] = working_tree_clean
     if candidate_provenance_completeness is not None:
         payload["candidate_provenance_completeness"] = candidate_provenance_completeness
+    if run_identity is not None:
+        payload["run_identity"] = dict(run_identity)
     _atomic_json(Path(path), payload)
     return run
 

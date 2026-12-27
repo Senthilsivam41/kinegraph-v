@@ -226,7 +226,7 @@ An accepted run also writes `reports/run_output.json`. This is the input to the
 zero-duplicate-judge ratchet gate:
 
 ```bash
-deepeval test run regression_gate.py
+PYTHONPATH=. venv311/bin/python -m pytest regression_gate.py
 ```
 
 `RagasCompositeGate` reads the persisted aggregate score and fails when it is

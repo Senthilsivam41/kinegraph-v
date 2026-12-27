@@ -20,7 +20,7 @@ def _jwks_client():
 
     if not settings.OIDC_JWKS_URL or not settings.OIDC_JWKS_URL.startswith("https://"):
         raise RuntimeError("An HTTPS OIDC_JWKS_URL is required")
-    return jwt.PyJWKClient(settings.OIDC_JWKS_URL)
+    return jwt.PyJWKClient(settings.OIDC_JWKS_URL, timeout=5)
 
 
 def require_workspace(request: Request) -> str:
@@ -43,6 +43,8 @@ def require_workspace(request: Request) -> str:
                 audience=settings.OIDC_AUDIENCE,
                 options={"require": ["exp", "iss", "aud", "sub"]},
             )
+        except jwt.PyJWKClientConnectionError as exc:
+            raise HTTPException(status_code=503, detail="Identity provider is unavailable") from exc
         except jwt.PyJWTError as exc:
             raise HTTPException(status_code=401, detail="Invalid OIDC bearer token") from exc
         subject = claims["sub"]

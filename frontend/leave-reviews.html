@@ -17,7 +17,13 @@
     article p { white-space: pre-wrap; }
     .actions { margin-top: 1rem; }
     button { margin-right: .5rem; }
-    input { display: block; width: 100%; padding: .5rem; }
+    .risk { margin: 1rem 0; padding: .85rem 1rem; background: #f1f5f9; border-left: .25rem solid #64748b; }
+    .risk[data-risk=active] { background: #fff7ed; border-color: #c2410c; }
+    .risk h3 { margin: 0; }
+    .risk small { display: block; }
+    summary { cursor: pointer; }
+    textarea { min-height: 5rem; font: inherit; resize: vertical; }
+    input, textarea { display: block; width: 100%; padding: .5rem; }
     details { margin: .75rem 0; }
     button, [role=status]:not(:empty) { margin-top: 1rem; }
     [data-state=success] { color: #065f46; }

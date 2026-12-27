@@ -1,13 +1,18 @@
 """Assigned leave impact reviews in the same PostgreSQL catalog as decision history."""
 
+import json
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
 from backend.core.decision_events import DecisionEvent
-from backend.ingestion import store
+from backend.ingestion import risk, store
 from backend.ingestion.auth import Maintainer, Reviewer
+
+
+class ReassessmentRequired(Exception):
+    pass
 
 
 class StaleAmendment(Exception):
@@ -15,24 +20,33 @@ class StaleAmendment(Exception):
 
 
 def pending_reviews(reviewer: Maintainer) -> list[dict]:
-    with store._engine().connect() as db:
+    with store._engine().begin() as db:
         rows = db.execute(text("""
-            SELECT revision_id, policy_version, amendment_summary, impact_assessment, proposal_ref
-            FROM leave_amendments
+            SELECT revision_id, policy_version, amendment_summary, impact_assessment, proposal_ref, context_refs, policy_id, impact
+            FROM available_leave_amendments
             WHERE tenant_id = :tenant_id AND maintainer_id = :actor_id
               AND is_current AND confirmed_event_id IS NULL
             ORDER BY revision_id
         """), reviewer._asdict())
-        return [dict(row) for row in rows.mappings()]
+        result = []
+        for row in rows.mappings():
+            item = {k: row[k] for k in ("revision_id", "policy_version", "amendment_summary",
+                                        "impact_assessment", "proposal_ref")}
+            if store.settings.DECISION_RISK_ENABLED:
+                item["risk"] = risk.prepare(db, reviewer, row)
+            result.append(item)
+        return result
 
 
-def confirm_impact(reviewer: Maintainer, revision_id: UUID, proposal_ref: UUID, evidence_ref: UUID | None = None) -> UUID | None:
+def confirm_impact(reviewer: Maintainer, revision_id: UUID, proposal_ref: UUID, evidence_ref: UUID | None = None,
+                   review_id: UUID | None = None, reason: str | None = None) -> UUID | None:
+    reason = (reason or "").strip() or None
     scope = {**reviewer._asdict(), "revision_id": revision_id}
     with store._engine().begin() as db:
         # Concurrent retries must observe the receipt committed by the first writer.
         row = db.execute(text("""
             SELECT impact, within_limits, policy_id, policy_version, context_refs, proposal_ref, is_current, confirmed_event_id
-            FROM leave_amendments
+            FROM available_leave_amendments
             WHERE tenant_id = :tenant_id AND maintainer_id = :actor_id AND revision_id = :revision_id
             FOR UPDATE
         """), scope).mappings().one_or_none()
@@ -42,11 +56,26 @@ def confirm_impact(reviewer: Maintainer, revision_id: UUID, proposal_ref: UUID, 
             raise StaleAmendment
         if row["confirmed_event_id"] is not None:
             previous = db.execute(text("""
-                SELECT evidence_ref FROM decision_events WHERE tenant_id=:tenant_id AND event_id=:event_id
-            """), {**scope, "event_id": row["confirmed_event_id"]}).scalar_one()
-            if previous != evidence_ref:
+                SELECT evidence_ref,reassessment_reason,risk_snapshot FROM decision_events WHERE tenant_id=:tenant_id AND event_id=:event_id
+            """), {**scope, "event_id": row["confirmed_event_id"]}).one()
+            if (previous.evidence_ref != evidence_ref or previous.reassessment_reason != reason
+                    or (previous.risk_snapshot or {}).get("review_id") != (str(review_id) if review_id else None)):
                 raise StaleAmendment
             return row["confirmed_event_id"]
+
+        snapshot = None
+        if store.settings.DECISION_RISK_ENABLED:
+            snapshot = db.execute(text("""
+                DELETE FROM pending_risk_reviews WHERE tenant_id=:tenant_id AND revision_id=:revision_id
+                    AND actor_id=:actor_id AND review_id=:review RETURNING snapshot
+            """), {**scope, "review": review_id}).scalar_one_or_none()
+            if snapshot is None:
+                raise StaleAmendment
+            snapshot["review_id"] = str(review_id)
+            if snapshot["state"] == "active" and not evidence_ref and not reason:
+                raise ReassessmentRequired
+        elif review_id:
+            raise StaleAmendment
 
         now = datetime.now(timezone.utc)
         event = DecisionEvent(
@@ -62,13 +91,14 @@ def confirm_impact(reviewer: Maintainer, revision_id: UUID, proposal_ref: UUID, 
         db.execute(text("""
             INSERT INTO decision_events (
                 tenant_id, event_id, decision_id, sequence, schema_version, actor_id, policy_id,
-                revision_id, policy_version, event_time, recorded_time, action_kind, context_refs, proposal_ref, impact, escalated, evidence_ref
+                revision_id, policy_version, event_time, recorded_time, action_kind, context_refs, proposal_ref, impact, escalated, evidence_ref, risk_snapshot, reassessment_reason
             ) VALUES (
                 :tenant_id, :event_id, :decision_id, :sequence, :schema_version, :actor_id, :policy_id,
-                :revision_id, :policy_version, :event_time, :recorded_time, :kind, :context_refs, :proposal_ref, :impact, :escalated, :evidence_ref
+                :revision_id, :policy_version, :event_time, :recorded_time, :kind, :context_refs, :proposal_ref, :impact, :escalated, :evidence_ref, CAST(:snapshot AS jsonb), :reason
             )
         """), {
             **event.model_dump(exclude={"revision", "action"}), **event.revision.model_dump(),
+            "snapshot": json.dumps(snapshot) if snapshot else None, "reason": reason,
             "kind": event.action.kind, "context_refs": list(event.action.context_refs),
             "proposal_ref": event.action.proposal_ref, "impact": row["impact"], "evidence_ref": evidence_ref,
             "escalated": bool(evidence_ref or row["impact"] != "nonfinancial" or not row["within_limits"]),
@@ -113,7 +143,7 @@ def projection_eligible(history, links):
 
 def _reviews(db, actor, revision_id=None):
     # Lock only the amendment, then read the latest committed history after waiting.
-    sql = """SELECT * FROM leave_amendments WHERE tenant_id=:tenant_id
+    sql = """SELECT * FROM available_leave_amendments WHERE tenant_id=:tenant_id
              AND (:creator OR maintainer_id=:actor_id)"""
     if revision_id:
         sql += " AND revision_id=:revision_id FOR UPDATE"
@@ -158,13 +188,15 @@ def _actions(actor, row, history):
 
 
 def reviews(actor: Reviewer):
-    with store._engine().connect() as db:
+    with store._engine().begin() as db:
         result = []
         for row, events in _reviews(db, actor):
             state = _actions(actor, row, events)
             if not events and not state["actions"]:
                 continue
+            snapshot = risk.recorded(db, actor, events[0]) if events else risk.prepare(db, actor, row)
             result.append({
+                "risk": snapshot, "reassessment_reason": events[0]["reassessment_reason"] if events else None,
                 **{key: row[key] for key in ("revision_id", "proposal_ref", "policy_version", "impact",
                     "within_limits", "amendment_summary", "impact_assessment", "context_refs", "is_current")},
                 **state, "sequence": len(events),

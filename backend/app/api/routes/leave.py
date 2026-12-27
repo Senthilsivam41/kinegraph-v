@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.ingestion import leave
+from backend.ingestion import leave, risk
 from backend.ingestion.auth import Maintainer, Reviewer, require_maintainer, require_reviewer
 from backend.core.decision_events import IncidentAction, PolicyAction
 
@@ -19,6 +19,8 @@ class Confirmation(BaseModel):
 
 
 class Assessment(Confirmation):
+    review_id: UUID | None = None
+    reason: str | None = Field(default=None, max_length=2000)
     evidence_ref: UUID | None = None
 
 
@@ -70,7 +72,10 @@ def confirm_impact(revision_id: UUID, confirmation: Assessment, request: Request
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Send the confirmation as JSON")
     try:
-        event_id = leave.confirm_impact(reviewer, revision_id, confirmation.proposal_ref, confirmation.evidence_ref)
+        event_id = leave.confirm_impact(reviewer, revision_id, confirmation.proposal_ref, confirmation.evidence_ref,
+                                        confirmation.review_id, confirmation.reason)
+    except leave.ReassessmentRequired as exc:
+        raise HTTPException(422, "Explain why the original assessment still holds.") from exc
     except leave.StaleAmendment as exc:
         raise HTTPException(409, "This assessment has changed. Refresh your reviews.") from exc
     except (RuntimeError, SQLAlchemyError) as exc:
@@ -78,3 +83,38 @@ def confirm_impact(revision_id: UUID, confirmation: Assessment, request: Request
     if event_id is None:
         raise HTTPException(404, "Review not found")
     return {"event_id": event_id}
+
+
+@router.get("/precedents/{decision_id}")
+def precedent(decision_id: UUID, response: Response, reviewer: Reviewer = Depends(require_reviewer)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        history = risk.evidence(reviewer, decision_id)
+    except (RuntimeError, SQLAlchemyError) as exc:
+        raise HTTPException(503, "Evidence unavailable") from exc
+    if not history:
+        raise HTTPException(404, "Evidence not found")
+    return history
+
+
+@router.get("/precedents/{decision_id}/documents/{document_id}")
+def supporting_document(decision_id: UUID, document_id: UUID, reviewer: Reviewer = Depends(require_reviewer)):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from backend.ingestion.objects import download_source
+
+    try:
+        document = risk.evidence(reviewer, decision_id, document_id)
+        if not document:
+            raise HTTPException(404, "Evidence not found")
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "source"
+            download_source(document["source_key"], target, document["content_sha256"])
+            return Response(target.read_bytes(), media_type="application/octet-stream", headers={
+                "Content-Disposition": f'attachment; filename="{document_id}"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Evidence unavailable") from exc
