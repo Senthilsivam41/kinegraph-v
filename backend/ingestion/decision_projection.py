@@ -9,7 +9,14 @@ from backend.ingestion.leave import projection_eligible, replay
 
 def eligible_traces(db, tenant_id, decision_id=None):
     """Stream complete eligible histories, including the original evidence references."""
-    query = "SELECT * FROM decision_events WHERE tenant_id=:tenant"
+    query = """SELECT e.*, ARRAY(
+                   SELECT p.decision_id FROM decision_events p
+                   WHERE p.tenant_id=e.tenant_id AND p.decision_id=ANY(e.context_refs)
+                     AND p.sequence=1 AND p.recorded_time<e.recorded_time
+                     AND p.decision_id<>e.decision_id
+               ) AS precedent_ids FROM decision_events e WHERE tenant_id=:tenant
+               AND NOT EXISTS (SELECT 1 FROM withdrawn_decisions w
+                   WHERE w.tenant_id=e.tenant_id AND w.decision_id=e.decision_id)"""
     if decision_id is not None:
         query += " AND decision_id=:decision"
     query += " ORDER BY decision_id, sequence"

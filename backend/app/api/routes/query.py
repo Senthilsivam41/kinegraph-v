@@ -2,6 +2,7 @@
 Query Endpoints for Hybrid RAG — v2
 Uses execute_with_answer() to surface generated answer + latency breakdown.
 """
+import asyncio
 import time
 import uuid
 
@@ -9,6 +10,8 @@ from fastapi import APIRouter, Request, HTTPException
 
 from backend.app.models import QueryRequest, QueryResponse, QueryMode
 from backend.core.langgraph_workflow import HybridRAGWorkflow
+from backend.observability.telemetry import sanitized_error_code
+from backend.core.config import settings
 
 router = APIRouter()
 
@@ -30,6 +33,14 @@ async def query_system(query_request: QueryRequest, request: Request):
     telemetry = request.app.state.telemetry
     with telemetry.observe(query_id, query_request.mode.value) as observation:
         try:
+            filters = query_request.filters
+            if settings.ENVIRONMENT == "production":
+                from backend.ingestion.store import completed_document_filter
+
+                workspace = getattr(request.state, "workspace", None)
+                if not settings.INGEST_DATABASE_URL or not workspace:
+                    raise HTTPException(status_code=503, detail="Document catalog is unavailable")
+                filters = await asyncio.to_thread(completed_document_filter, workspace, filters)
             workflow = HybridRAGWorkflow(
                 chroma_service=request.app.state.chroma,
                 neo4j_service=request.app.state.neo4j,
@@ -60,7 +71,7 @@ async def query_system(query_request: QueryRequest, request: Request):
                 vector_fusion_weight=query_request.vector_fusion_weight,
                 graph_fusion_weight=query_request.graph_fusion_weight,
                 lexical_fusion_weight=query_request.lexical_fusion_weight,
-                filters=query_request.filters,
+                filters=filters,
                 attachment_content=query_request.attachment_content,
                 attachment_name=query_request.attachment_name,
             )
@@ -94,10 +105,12 @@ async def query_system(query_request: QueryRequest, request: Request):
                 kinetic_score=result["kinetic_score"],
             )
 
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(
                 status_code=500,
-                detail=f"Query execution failed: {str(e)}",
+                detail={"code": sanitized_error_code(e), "query_id": query_id},
             ) from e
 
 

@@ -1,5 +1,11 @@
 {$PUBLIC_HOSTNAME} {
     encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "same-origin"
+    }
 
     handle /oauth2/* {
         reverse_proxy oauth2-proxy:4180 {

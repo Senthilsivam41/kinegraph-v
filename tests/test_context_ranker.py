@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -133,10 +134,8 @@ def test_weighted_rrf_changes_channel_priority_and_reports_contributions():
     assert fused[0]["rrf_contributions"] == {"graph": pytest.approx(2 / 61)}
 
 
-@pytest.mark.parametrize("failure", ["load", "predict", "nonfinite"])
+@pytest.mark.parametrize("failure", ["import", "load", "predict", "nonfinite"])
 def test_cross_encoder_failure_reports_effective_keyword_fallback(monkeypatch, failure):
-    from backend.core import context_ranker
-
     encoder = MagicMock()
     factory = MagicMock(return_value=encoder)
     if failure == "load":
@@ -145,12 +144,14 @@ def test_cross_encoder_failure_reports_effective_keyword_fallback(monkeypatch, f
         encoder.predict.side_effect = RuntimeError("inference unavailable")
     else:
         encoder.predict.return_value = [float("nan"), 0.9]
-    monkeypatch.setattr(context_ranker, "_CE_AVAILABLE", True)
-    monkeypatch.setattr(
-        context_ranker, "hf_hub_download",
-        lambda *args: f"/hub/snapshots/{'c' * 40}/config.json", raising=False,
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub",
+        SimpleNamespace(hf_hub_download=lambda *args: f"/hub/snapshots/{'c' * 40}/config.json"),
     )
-    monkeypatch.setattr(context_ranker, "CrossEncoder", factory, raising=False)
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers",
+        None if failure == "import" else SimpleNamespace(CrossEncoder=factory),
+    )
     ranker = ContextRanker(use_cross_encoder=True)
     chunks = [{"content": "needle"}, {"content": "unrelated"}]
 
@@ -160,9 +161,14 @@ def test_cross_encoder_failure_reports_effective_keyword_fallback(monkeypatch, f
     assert results[0]["rerank_mode"] == "graph_aware_keyword"
     assert trace["mode"] == "keyword"
     assert trace["fallback"] is True
-    expected = "load failed: OSError" if failure == "load" else "inference failed:"
-    assert expected in trace["fallback_reason"]
-    if failure != "load":
+    expected = {
+        "import": "sentence-transformers unavailable",
+        "load": "load failed: OSError",
+        "predict": "inference failed:",
+        "nonfinite": "inference failed:",
+    }
+    assert expected[failure] in trace["fallback_reason"]
+    if failure in {"predict", "nonfinite"}:
         assert trace["model_revision"] == "c" * 40
         encoder.predict.side_effect = None
         encoder.predict.return_value = [0.9, 0.3]

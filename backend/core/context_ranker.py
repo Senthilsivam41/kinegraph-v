@@ -94,18 +94,28 @@ class ContextRanker:
 
         # Load the optional ML stack only when a cross-encoder ranker is requested.
         try:
+            from huggingface_hub import hf_hub_download
             from sentence_transformers import CrossEncoder
         except ImportError:
             self.fallback_reason = "sentence-transformers unavailable"
             return
 
         try:
-            self._encoder = CrossEncoder(model_name)
+            if Path(model_name).is_dir():
+                self._encoder = CrossEncoder(model_name)
+            else:
+                config_path = Path(hf_hub_download(model_name, "config.json"))
+                revision = config_path.parent.name
+                # Pin both tokenizer and weights to the resolved Hub snapshot.
+                self._encoder = CrossEncoder(model_name, revision=revision)
+                self.model_revision = revision
             self.use_cross_encoder = True
             logger.info("ContextRanker: cross-encoder loaded (%s)", model_name)
         except Exception as exc:
             logger.warning("CrossEncoder load failed (%s) — falling back to keyword.", exc)
             self.fallback_reason = f"cross-encoder load failed: {type(exc).__name__}"
+            self._encoder = None
+            self.use_cross_encoder = False
 
     def _score_chunks(
         self, query: str, chunks: List[Dict[str, Any]]

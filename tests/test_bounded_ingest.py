@@ -105,7 +105,7 @@ def test_proxy_group_header_is_required_for_workspace():
 def test_durable_extraction_failure_cannot_finish_or_delete_source(failure, retries):
     doc_id = "00000000-0000-4000-8000-000000000001"
     document = {"kind": "text", "source_key": "uploads/source", "content_sha256": "digest",
-                "metadata": {}, "file_name": "note.txt"}
+                "metadata": {}, "file_name": "note.txt", "attempt": 1}
     record = MagicMock(text="source text", chunk_id="chunk-1")
     record.to_metadata.return_value = {}
     chroma = MagicMock()
@@ -141,11 +141,11 @@ def test_durable_extraction_failure_cannot_finish_or_delete_source(failure, retr
             llm.ainvoke.assert_awaited_once()
             chroma.close.assert_called_once_with()
             if retries == 0:
-                release.assert_called_once_with(doc_id)
+                release.assert_called_once_with(doc_id, attempt=1)
                 retry.assert_called_once()
                 fail.assert_not_called()
             else:
-                fail.assert_called_once_with(doc_id, "extraction_failed")
+                fail.assert_called_once_with(doc_id, "extraction_failed", attempt=1)
                 release.assert_not_called()
                 retry.assert_not_called()
     finally:
@@ -188,7 +188,7 @@ def test_legacy_extraction_failure_retries_and_retains_upload(tmp_path):
 def test_durable_retry_can_finish_after_extraction_recovers():
     doc_id = "00000000-0000-4000-8000-000000000001"
     document = {"kind": "text", "source_key": "uploads/source", "content_sha256": "digest",
-                "metadata": {}, "file_name": "note.txt"}
+                "metadata": {}, "file_name": "note.txt", "attempt": 1}
     record = MagicMock(text="source text", chunk_id="chunk-1")
     record.to_metadata.return_value = {}
     chroma = MagicMock()
@@ -235,8 +235,8 @@ def test_durable_retry_can_finish_after_extraction_recovers():
             task.pop_request()
         assert result["status"] == "done"
         assert result["validation"]["complete"] is True
-        release.assert_called_once_with(doc_id)
+        release.assert_called_once_with(doc_id, attempt=1)
         fail.assert_not_called()
         assert finish.call_args.kwargs["success"] is True
-        delete.assert_called_once_with("uploads/source")
-        clear.assert_called_once_with(doc_id)
+        delete.assert_not_called()
+        clear.assert_not_called()

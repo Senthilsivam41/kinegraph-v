@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from backend.core.metadata_filters import metadata_matches
 
 logger = logging.getLogger(__name__)
 
@@ -291,17 +292,7 @@ class VectorlessService:
 
         # Apply metadata filters if provided
         if filters:
-            filtered_corpus = []
-            for chunk in corpus:
-                match = True
-                meta = chunk.get("metadata", {})
-                for k, v in filters.items():
-                    if meta.get(k) != v:
-                        match = False
-                        break
-                if match:
-                    filtered_corpus.append(chunk)
-            corpus = filtered_corpus
+            corpus = [chunk for chunk in corpus if metadata_matches(chunk.get("metadata"), filters)]
 
         if not corpus:
             logger.warning("Vectorless search: empty corpus loaded.")

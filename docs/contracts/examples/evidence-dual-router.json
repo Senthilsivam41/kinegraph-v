@@ -1,0 +1,78 @@
+{
+  "schema_version": "portfolio.evidence.v0.1",
+  "event_id": "00000000-0000-4000-8000-000000000004",
+  "run_id": "00000000-0000-4000-8000-000000000005",
+  "trace_id": "33333333333333333333333333333333",
+  "root_span_id": "3333333333333333",
+  "query_id": null,
+  "producer": {
+    "product": "dual-router",
+    "environment": "contract-fixture",
+    "execution_kind": "simulated"
+  },
+  "revision": {
+    "repository": "https://github.com/Senthilsivam41/dual-llm-router",
+    "commit": "22aeaa69cf1e19e8ebb3a8550776d7585ba80e19",
+    "dirty": false,
+    "patch_sha256": null
+  },
+  "inputs": {
+    "dataset_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "corpus_sha256": null
+  },
+  "configuration": {
+    "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "resolved": {
+      "task_id": "fixture-architecture-task",
+      "simulate": true
+    }
+  },
+  "route": {
+    "requested": "fixture-planner-executor",
+    "effective": "simulation",
+    "reason_code": "simulation_requested"
+  },
+  "timing": {
+    "duration_ms": 125,
+    "completed_at": "2026-10-23T12:00:00Z"
+  },
+  "outcome": "success",
+  "accounting_complete": false,
+  "model_calls": [],
+  "quality": [
+    {
+      "metric": "acceptance_criteria_pass",
+      "evaluator": "fixture-acceptance",
+      "version": "v1",
+      "kind": "deterministic",
+      "status": "available",
+      "value": 1,
+      "unit": "ratio"
+    }
+  ],
+  "provenance": {
+    "status": "unavailable",
+    "evidence_count": 0,
+    "manifest_sha256": null,
+    "manifest_ref": null
+  },
+  "recovery": {
+    "status": "not_needed",
+    "attempts": 0,
+    "policy_ref": null
+  },
+  "gates": {
+    "policy_ref": "fixture:architecture:v1",
+    "verdict": "unknown",
+    "checks": [
+      {
+        "id": "live_execution",
+        "required": true,
+        "status": "unknown",
+        "metric_ref": null,
+        "comparator": null,
+        "threshold": null
+      }
+    ]
+  }
+}

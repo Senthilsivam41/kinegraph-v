@@ -161,8 +161,98 @@ authority and does not validate an incident link.
 
 For tenant replay, iterate `eligible_traces(db, tenant_id)` inside a transaction.
 Each tuple contains the entire ordered history, including the original evidence
-IDs. For incremental delivery, use `dispatch_one(projection_consumer(replace))`.
-The callback receives the connection, tenant ID, decision ID and current history.
-Replace by tenant and decision, or remove the entry for an empty tuple. An
-outbox notification triggers a fresh read even if the event is old. The
-transactional consumer must raise on failure. No external store is enabled here.
+IDs. Reserve `dispatch_one(projection_consumer(replace))` for transactional
+consumers. Use the independent receipts below for Neo4j and Chroma.
+
+## Private decision projections (migration 6)
+
+Run `python -m backend.ingestion.migrations` before upgrading readers or workers.
+Grant reviewers read access to the two new views. Workers need event and view
+reads and outbox read/insert/update access. Restrict insertion into
+`deleted_decision_evidence` to trusted deletion operators.
+
+Use a dedicated Neo4j instance with separate credentials and network access.
+Set `DECISION_NEO4J_URI`, `DECISION_NEO4J_USER` and `DECISION_NEO4J_PASSWORD`.
+The driver rejects the configured policy endpoint, but cannot detect every DNS
+alias. Prevent policy readers from connecting to the private instance. Allow
+constraint creation during initialization. Restrict direct Chroma access to
+trusted services. Each workspace uses a separate hashed collection and the
+existing ChromaService embedding configuration. Vector writes and searches
+can incur provider charges. Only categorical summaries are embedded on write.
+
+Schedule each delivery command independently for each tenant. Commands drain
+available work and exit. Failures exit nonzero and defer the failed write for
+30 seconds. Restart failed commands. Each worker reloads authoritative history
+under a tenant and store lock. A crash before acknowledgment may repeat an
+idempotent replacement. Lag measures seconds since the oldest unacknowledged
+event per store, including retry gaps. Idle is zero and unknown is JSON null.
+
+```sh
+python -m backend.workers.decision_projections workspace deliver graph
+python -m backend.workers.decision_projections workspace deliver vector
+python -m backend.workers.decision_projections workspace lag
+```
+
+After a restore or projection schema change, rebuild each store separately.
+This clears only the specified workspace in the selected store. Allow two
+database connections per rebuild. Reads may be incomplete until replay finishes.
+
+```sh
+python -m backend.workers.decision_projections workspace rebuild graph
+python -m backend.workers.decision_projections workspace rebuild vector
+```
+
+Use `DecisionGraph.evidence` and `DecisionVectors.search` with a server-authenticated
+Reviewer and a catalog connection. An explicit context UUID referencing an
+earlier decision in the same workspace identifies a precedent. Check access
+to both decisions before showing the reference. Recorded outcomes alone
+do not imply causation. Only active Creator-validated incidents get causal edges.
+
+Run `python -m backend.workers.decision_projections workspace withdraw "$EVIDENCE_UUID"`
+when removing evidence. This permanently hides affected reviews and traces,
+retains immutable audit records, and queues removal from both stores. Run
+both delivery commands to propagate removal. Source object erasure remains
+the responsibility of the owning service. Keep deletion records in backups.
+
+The integration test uses disposable PostgreSQL as above. Set `DECISION_TEST_PASSWORD`
+only for a disposable local Neo4j at 127.0.0.1 port 19787 with user neo4j.
+The test clears its workspace and uses ephemeral Chroma with local test vectors.
+
+## Historical risk recommendations (migration 7)
+
+Run migration 7 before upgrading. Keep `DECISION_RISK_ENABLED=false` until the
+release checks pass. For an isolated trial set it to `true` on the review API,
+configure the private graph and vector services above, and grant the API
+read access to the projections, outbox, retained document metadata and source
+storage. The API needs select, insert, update and delete on
+`pending_risk_reviews`. This disposable table holds the latest pending display per
+reviewer and revision. Refresh after restoring a backup. Completed snapshots
+travel with the immutable decision events.
+
+Chroma suggests candidates using the impact category. For this leave workflow,
+an applicable constraint means the same policy UUID and version. A shared
+dependency means an original context UUID still listed on the reviewed revision.
+Remove retired dependencies from new revisions. The graph must also show a
+rejection, active confirmed or disputed incident, or explicit `risk` outcome.
+An override, exception or significant outcome alone does not establish risk.
+
+The slower known projection determines freshness. The single known delay
+suffices when the other is unknown. At or below `DECISION_RISK_MAX_LAG_SECONDS`
+(default 300) a match is active. Older or entirely unknown freshness makes a
+match advisory. Retrieval failure produces `unavailable` and a sanitized log.
+No warning changes existing escalation, approval or publication authority.
+
+Fetch the pending assessment or lifecycle list before confirming. Send the
+latest server-issued `risk.review_id` as `review_id` with the proposal UUID.
+A refresh supersedes earlier tabs. Missing or superseded receipts return 409.
+Keeping an assessment under an active warning requires a nonblank `reason`
+(up to 2000 characters). A challenge still requires its evidence UUID. The
+first event saves the displayed evidence, sequence, delays, threshold, check
+time and response atomically. Keep sensitive material out of the reason.
+Historical cards show the saved assessment. Expansion fetches authorized
+history again and identifies later events. Linked workspace documents must
+still be retained, complete and unexpired. Downloads recheck access.
+
+Disable the flag and refresh pending reviews to roll back live recommendations.
+Existing audit records remain intact. The optional browser test uses
+`RISK_TEST_CHROME` pointing to a local Chrome executable.

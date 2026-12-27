@@ -23,7 +23,7 @@ celery_app.conf.update(
     task_time_limit=3600,  # 1 hour max per task
     worker_prefetch_multiplier=1,
     worker_max_tasks_per_child=50,
-    beat_schedule={
+    beat_schedule={} if settings.ENVIRONMENT == "development" and not settings.INGEST_DATABASE_URL else {
         "dispatch-ingest-outbox": {
             "task": "workers.tasks.dispatch_ingest_outbox",
             "schedule": 10.0,

@@ -21,6 +21,62 @@ function add(parent, tag, value) {
     return element;
 }
 
+function showRisk(panel, review) {
+    const risk = review.risk;
+    if (!risk) return;
+    const section = add(panel, 'section', '');
+    section.className = 'risk';
+    section.dataset.risk = risk.state;
+    const label = {
+        active: 'Active warning · Reassess impact',
+        advisory: 'Advisory · Evidence may be out of date',
+        unavailable: 'Historical check unavailable · Follow existing review rules',
+        'no-match': 'No matching historical risk',
+    };
+    add(section, 'h3', (review.sequence ? 'At assessment · ' : '') + label[risk.state]);
+    const delays = [risk.graph_lag, risk.vector_lag].filter(value => value != null);
+    const age = value => value == null ? 'unknown' : Math.ceil(value) + 's';
+    add(section, 'small', delays.length ?
+        'Graph lag ' + age(risk.graph_lag) + ' · Vector lag ' + age(risk.vector_lag) +
+        ' · Limit ' + risk.threshold + 's' : 'Freshness unknown');
+    if (risk.redacted) add(section, 'p', 'Some supporting evidence is no longer available.');
+    for (const item of risk.cases) {
+        const outcomes = item.outcomes.map(o => ({
+            disputed: 'Disputed incident (still active)', confirmed: 'Confirmed incident', risk: 'Documented risk',
+        })[o.state]);
+        const details = add(section, 'details', '');
+        add(details, 'summary', [item.reason, 'Policy ' + item.policy_version, item.resolution, ...outcomes].join(' · '));
+        const history = add(details, 'div', '');
+        details.ontoggle = async () => {
+            history.replaceChildren();
+            if (!details.open) return;
+            history.textContent = 'Checking access…';
+            try {
+                const response = await request('/precedents/' + encodeURIComponent(item.decision));
+                if (!response.ok) throw new Error();
+                const { history: events, documents } = await response.json();
+                history.replaceChildren();
+                if (!details.open) return;
+                for (const doc of documents) {
+                    const link = add(add(history, 'p', ''), 'a', 'Download · ' + doc.name);
+                    link.href = endpoint + '/precedents/' + encodeURIComponent(item.decision) +
+                        '/documents/' + encodeURIComponent(doc.id);
+                }
+                for (const event of events) {
+                    add(history, 'p', [event.recorded_time, event.action_kind, event.outcome_class,
+                        event.sequence > item.sequence ? 'Later event' : ''].filter(Boolean).join(' · '));
+                    for (const ref of [...(event.context_refs || []), event.evidence_ref, event.outcome_ref].filter(Boolean)) {
+                        add(history, 'small', 'Supporting reference · ' + ref);
+                    }
+                }
+            } catch {
+                history.textContent = 'Supporting evidence unavailable.';
+            }
+        };
+    }
+    if (review.reassessment_reason) add(section, 'p', 'Maintainer rationale · ' + review.reassessment_reason);
+}
+
 function showReview(review) {
     const card = document.querySelector('#review').content.firstElementChild.cloneNode(true);
     card.querySelector('small').textContent = 'Policy ' + review.policy_version + ' · Revision ' + review.revision_id;
@@ -33,6 +89,7 @@ function showReview(review) {
     if (review.status === 'pending' && (!review.within_limits || review.impact !== 'nonfinancial')) {
         add(panel, 'p', 'Creator review required after confirmation.');
     }
+    showRisk(panel, review);
     const details = add(panel, 'details', '');
     add(details, 'summary', 'Policy evidence and review history');
     for (const ref of review.context_refs) add(details, 'p', 'Evidence · ' + ref);
@@ -51,6 +108,12 @@ function showReview(review) {
         };
         const incidentId = kind === 'proposed' && field('Incident UUID');
         const evidence = (incident || incidentId || kind === 'challenge') && field(labels[kind] + ' · Evidence UUID');
+        let reason;
+        if (kind === 'confirm' && review.risk?.state === 'active') {
+            reason = add(add(form, 'label', 'Explain why the original assessment still holds'), 'textarea', '');
+            reason.required = true;
+            reason.maxLength = 2000;
+        }
         const button = add(form, 'button', labels[kind]);
         button.className = 'btn-upload';
         form.onsubmit = async (event) => {
@@ -58,6 +121,15 @@ function showReview(review) {
             const initial = ['confirm', 'challenge'].includes(kind);
             const body = { proposal_ref: review.proposal_ref };
             if (initial) {
+                if (review.risk) body.review_id = review.risk.review_id;
+                if (reason) {
+                    body.reason = reason.value.trim();
+                    if (!body.reason) {
+                        result.textContent = 'Enter a reason before confirming.';
+                        reason.focus();
+                        return;
+                    }
+                }
                 if (evidence) body.evidence_ref = evidence.value;
             } else {
                 body.sequence = review.sequence;

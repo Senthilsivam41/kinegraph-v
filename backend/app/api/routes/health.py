@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from backend.app.models import HealthResponse
 from backend.core.config import settings
-import httpx
+import asyncio
 
 router = APIRouter()
 
@@ -69,6 +69,13 @@ async def liveness():
 @router.get("/readiness")
 async def readiness(request: Request):
     """Kubernetes readiness probe. Dependency failures are HTTP 503."""
+    if settings.ENVIRONMENT == "production":
+        from backend.ingestion.store import check_connection
+
+        try:
+            await asyncio.to_thread(check_connection)
+        except Exception:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "error": "catalog_unavailable"})
     try:
         request.app.state.chroma.get_or_create_collection()
     except Exception:

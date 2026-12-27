@@ -24,8 +24,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: kinetic-redis
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${KINETIC_REDIS_HOST_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -42,6 +43,7 @@ services:
   chroma:
     image: chromadb/chroma:0.5.20
     container_name: kinetic-chroma
+    restart: unless-stopped
     ports:
       - "8001:8000"
     volumes:
@@ -63,6 +65,7 @@ services:
   neo4j:
     image: neo4j:5.16-community
     container_name: kinetic-neo4j
+    restart: unless-stopped
     ports:
       - "7474:7474"  # HTTP
       - "7687:7687"  # Bolt
@@ -193,7 +196,7 @@ services:
         condition: service_healthy
     networks:
       - kinetic-network
-    command: celery -A backend.workers.celery_app beat --loglevel=info
+    command: celery -A backend.workers.celery_app beat --loglevel=info --schedule=/app/data/celerybeat-schedule
 
 volumes:
   redis_data:

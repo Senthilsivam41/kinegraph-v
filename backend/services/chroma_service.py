@@ -26,9 +26,11 @@ class ChromaService:
             port=settings.CHROMA_PORT,
             settings=ChromaSettings(anonymized_telemetry=False)
         )
-        openai_key = settings.OPENAI_API_KEY
-        kw = {"openai_api_key": openai_key}
-        if openai_key and (openai_key.startswith("sk-or-") or "openrouter" in openai_key):
+        openai_key = settings.EMBEDDING_API_KEY or settings.OPENAI_API_KEY
+        kw = {"openai_api_key": openai_key, "model": settings.EMBEDDING_MODEL}
+        if settings.EMBEDDING_BASE_URL:
+            kw["base_url"] = settings.EMBEDDING_BASE_URL
+        elif not settings.EMBEDDING_API_KEY and openai_key and (openai_key.startswith("sk-or-") or "openrouter" in openai_key):
             kw["base_url"] = "https://openrouter.ai/api/v1"
         self.embeddings = OpenAIEmbeddings(**kw)
         self.collection_name = settings.CHROMA_COLLECTION_NAME

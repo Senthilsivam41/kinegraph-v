@@ -94,6 +94,8 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    volumes:
+      - document_cache:/app/data
     env_file: ../.env
     environment: &app_env
       ENVIRONMENT: production
@@ -136,6 +138,8 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    volumes:
+      - document_cache:/app/data
     env_file: ../.env
     environment: *app_env
     depends_on:
@@ -151,6 +155,8 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    volumes:
+      - document_cache:/app/data
     env_file: ../.env
     environment: *app_env
     depends_on:
@@ -166,6 +172,8 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    volumes:
+      - document_cache:/app/data
     env_file: ../.env
     environment: *app_env
     depends_on:
@@ -180,6 +188,7 @@ volumes:
   redis_data:
   chroma_data:
   neo4j_data:
+  document_cache:
 
 networks:
   internal:

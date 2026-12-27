@@ -184,6 +184,54 @@ MIGRATIONS = (
                     (action_kind = 'outcome_recorded' AND outcome_class IN ('override','exception','significant')))""",
         ),
     ),
+    (
+        6,
+        (
+            """ALTER TABLE decision_outbox
+                ADD COLUMN graph_at timestamptz, ADD COLUMN vector_at timestamptz,
+                ADD COLUMN graph_retry timestamptz, ADD COLUMN vector_retry timestamptz""",
+            """CREATE TABLE deleted_decision_evidence (
+                tenant_id text NOT NULL, evidence_ref uuid NOT NULL,
+                deleted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, evidence_ref)
+            )""",
+            """CREATE TRIGGER preserve_evidence_deletions
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON deleted_decision_evidence
+                FOR EACH STATEMENT EXECUTE FUNCTION reject_decision_history_change()""",
+            """CREATE VIEW withdrawn_decisions AS
+                SELECT e.tenant_id,e.decision_id,d.evidence_ref FROM decision_events e
+                JOIN deleted_decision_evidence d ON d.tenant_id=e.tenant_id
+                AND (d.evidence_ref=ANY(e.context_refs) OR d.evidence_ref IN
+                    (e.proposal_ref,e.outcome_ref,e.incident_ref,e.evidence_ref))""",
+            """CREATE VIEW available_leave_amendments AS SELECT a.* FROM leave_amendments a
+                WHERE NOT EXISTS (SELECT 1 FROM deleted_decision_evidence d WHERE d.tenant_id=a.tenant_id
+                    AND (d.evidence_ref=ANY(a.context_refs) OR d.evidence_ref=a.proposal_ref))
+                AND NOT EXISTS (SELECT 1 FROM withdrawn_decisions w JOIN decision_events e
+                    USING (tenant_id,decision_id) WHERE e.tenant_id=a.tenant_id AND e.event_id=a.confirmed_event_id)""",
+        ),
+    ),
+    (
+        7,
+        (
+            # Migration 5 used a PostgreSQL-generated name for this two-column check.
+            """DO $$ DECLARE old_name name; BEGIN
+                SELECT conname INTO STRICT old_name FROM pg_constraint
+                WHERE conrelid='decision_events'::regclass AND contype='c'
+                  AND pg_get_constraintdef(oid) LIKE '%outcome_class%';
+                EXECUTE format('ALTER TABLE decision_events DROP CONSTRAINT %I',old_name);
+            END $$""",
+            """ALTER TABLE decision_events
+                ADD CONSTRAINT decision_events_outcome_class_check CHECK (outcome_class IS NULL OR
+                    (action_kind='outcome_recorded' AND outcome_class IN ('override','exception','significant','risk'))),
+                ADD COLUMN risk_snapshot jsonb,
+                ADD COLUMN reassessment_reason text""",
+            """CREATE TABLE pending_risk_reviews (
+                tenant_id text NOT NULL, revision_id uuid NOT NULL, actor_id uuid NOT NULL,
+                review_id uuid NOT NULL, snapshot jsonb NOT NULL,
+                PRIMARY KEY (tenant_id,revision_id,actor_id),
+                FOREIGN KEY (tenant_id,revision_id) REFERENCES leave_amendments(tenant_id,revision_id)
+            )""",
+        ),
+    ),
 )
 
 

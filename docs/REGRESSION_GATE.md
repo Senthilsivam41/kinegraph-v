@@ -17,18 +17,25 @@ The root `regression_gate.py` is a thin DeepEval/pytest harness:
 3. The baseline is atomically promoted only after the composite and every
    citation case pass.
 
-Run it with:
+Install the pinned DeepEval version into the same environment used by the
+backend tests, then invoke pytest in that environment:
 
 ```bash
-deepeval test run regression_gate.py
+venv311/bin/python -m pip install "deepeval==2.9.0"
+PYTHONPATH=. venv311/bin/python -m pytest regression_gate.py
 ```
+
+The pin retains compatibility with the local embedding stack's Click/Typer
+dependencies. Installing DeepEval enables the gate; the persisted composite
+and citation checks must still pass before a baseline can be promoted.
+Use pytest directly because the DeepEval CLI requires a `test_` filename prefix.
 
 Override paths without changing code:
 
 ```bash
 KINEGRAPH_RUN_OUTPUT=reports/my_run_output.json \
 KINEGRAPH_BASELINE_REF=reports/baseline_ref.json \
-deepeval test run regression_gate.py
+PYTHONPATH=. venv311/bin/python -m pytest regression_gate.py
 ```
 
 The evaluator writes the output only after its existing all-row

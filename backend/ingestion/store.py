@@ -70,7 +70,7 @@ def get_document(doc_id: str, owner_sub: str | None = None) -> dict | None:
     with _engine().connect() as connection:
         row = connection.execute(text("""SELECT doc_id, owner_sub, file_name, kind, size_bytes, state, stage,
             error_code, validation, source_key, created_at, updated_at, completed_at
-            FROM ingest_documents WHERE doc_id=CAST(:id AS uuid) AND (:owner IS NULL OR owner_sub=:owner)"""),
+            FROM ingest_documents WHERE doc_id=CAST(:id AS uuid) AND (CAST(:owner AS text) IS NULL OR owner_sub=:owner)"""),
             {"id": doc_id, "owner": owner_sub}).mappings().first()
         if not row:
             return None
@@ -81,49 +81,82 @@ def get_document(doc_id: str, owner_sub: str | None = None) -> dict | None:
         return result
 
 
+def completed_document_filter(owner_sub: str, filters: dict | None = None) -> dict:
+    """Only committed, validated documents may enter production retrieval."""
+    if not owner_sub:
+        raise ValueError("Workspace is required")
+    with _engine().connect() as connection:
+        ids = [str(doc_id) for doc_id in connection.execute(text("""SELECT doc_id FROM ingest_documents
+            WHERE owner_sub=:owner AND state='done' AND validation->>'complete'='true'"""),
+            {"owner": owner_sub}).scalars()]
+    # shortcut: one allowlist per query suits the pilot; use an indexed publication catalog at larger corpus sizes.
+    scope = {"document_id": {"$in": ids or ["__no_completed_documents__"]}}
+    return {"$and": [scope, filters]} if filters else scope
+
+
+def check_connection() -> None:
+    with _engine().connect() as connection:
+        connection.execute(text("SELECT 1"))
+
+
+class LeaseLost(RuntimeError):
+    """A newer worker owns this document; the old attempt must stop."""
+
+
 def claim_document(doc_id: str) -> dict | None:
     with _engine().begin() as connection:
         row = connection.execute(text("""UPDATE ingest_documents SET state='processing', stage='parsing',
             attempt=attempt+1, lease_until=now()+interval '2 hours', updated_at=now()
             WHERE doc_id=CAST(:id AS uuid) AND state IN ('accepted', 'processing')
               AND (lease_until IS NULL OR lease_until < now())
-            RETURNING doc_id, file_name, kind, source_key, content_sha256, metadata"""), {"id": doc_id}).mappings().first()
+            RETURNING doc_id, file_name, kind, source_key, content_sha256, metadata, attempt"""), {"id": doc_id}).mappings().first()
         return dict(row) if row else None
 
 
-def set_stage(doc_id: str, stage: str, state: str = "running", error_code: str | None = None) -> None:
+def set_stage(doc_id: str, stage: str, state: str = "running", error_code: str | None = None, *, attempt: int | None = None) -> None:
     if stage not in {"parsing", "chunking", "embedding", "extracting", "graph", "finalizing"}:
         raise ValueError("Unknown ingestion stage")
     with _engine().begin() as connection:
+        changed = connection.execute(text("""UPDATE ingest_documents SET stage=:stage,
+            lease_until=now()+interval '2 hours', updated_at=now()
+            WHERE doc_id=CAST(:id AS uuid) AND state='processing'
+              AND (CAST(:attempt AS integer) IS NULL OR attempt=:attempt)"""),
+            {"id": doc_id, "stage": stage, "attempt": attempt})
+        if changed.rowcount != 1:
+            raise LeaseLost("Document lease is no longer owned")
         connection.execute(text("""INSERT INTO ingest_stages(doc_id, stage, state, attempt, error_code)
             VALUES (CAST(:id AS uuid), :stage, :state, 1, :error)
             ON CONFLICT (doc_id, stage) DO UPDATE SET state=excluded.state,
             attempt=ingest_stages.attempt+1, error_code=excluded.error_code, updated_at=now()"""),
             {"id": doc_id, "stage": stage, "state": state, "error": error_code})
-        connection.execute(text("""UPDATE ingest_documents SET stage=:stage,
-            lease_until=now()+interval '2 hours', updated_at=now() WHERE doc_id=CAST(:id AS uuid) AND state='processing'"""),
-            {"id": doc_id, "stage": stage})
 
 
-def finish_document(doc_id: str, *, validation: dict, success: bool, error_code: str | None = None) -> None:
+def finish_document(doc_id: str, *, validation: dict, success: bool, error_code: str | None = None, attempt: int | None = None) -> None:
     from json import dumps
 
+    if success and validation.get("complete") is not True:
+        raise ValueError("Cannot publish incomplete document")
     with _engine().begin() as connection:
-        connection.execute(text("""UPDATE ingest_documents SET state=:state, stage='finalizing',
+        changed = connection.execute(text("""UPDATE ingest_documents SET state=:state, stage='finalizing',
             validation=CAST(:validation AS jsonb), error_code=:error,
             lease_until=NULL, completed_at=now(), updated_at=now(),
-            expires_at=CASE WHEN :success THEN NULL ELSE now()+interval '24 hours' END
-            WHERE doc_id=CAST(:id AS uuid) AND state='processing'"""),
+            expires_at=CASE WHEN :success THEN now()+:retention * interval '1 day' ELSE now()+interval '24 hours' END
+            WHERE doc_id=CAST(:id AS uuid) AND state='processing'
+              AND (CAST(:attempt AS integer) IS NULL OR attempt=:attempt)"""),
             {"id": doc_id, "state": "done" if success else "failed", "validation": dumps(validation),
-             "error": error_code, "success": success})
+             "error": error_code, "success": success, "attempt": attempt,
+             "retention": settings.INGEST_SOURCE_RETENTION_DAYS})
+        if changed.rowcount != 1:
+            raise LeaseLost("Document lease is no longer owned")
 
 
-def fail_document(doc_id: str, error_code: str) -> None:
+def fail_document(doc_id: str, error_code: str, *, attempt: int | None = None) -> None:
     with _engine().begin() as connection:
         connection.execute(text("""UPDATE ingest_documents SET state='failed', error_code=:error,
             lease_until=NULL, expires_at=now()+interval '24 hours', updated_at=now()
-            WHERE doc_id=CAST(:id AS uuid) AND state IN ('uploading', 'accepted', 'processing')"""),
-            {"id": doc_id, "error": error_code})
+            WHERE doc_id=CAST(:id AS uuid) AND state IN ('uploading', 'accepted', 'processing')
+              AND (CAST(:attempt AS integer) IS NULL OR attempt=:attempt)"""),
+            {"id": doc_id, "error": error_code, "attempt": attempt})
 
 
 def clear_source(doc_id: str) -> None:
@@ -133,9 +166,10 @@ def clear_source(doc_id: str) -> None:
 
 def pending_dispatches(limit: int = 20) -> list[dict]:
     with _engine().connect() as connection:
-        return [dict(row) for row in connection.execute(text("""SELECT event_id, doc_id FROM ingest_outbox
-            WHERE kind='process' AND state='pending' AND next_attempt_at<=now()
-            ORDER BY created_at LIMIT :limit"""), {"limit": limit}).mappings()]
+        return [dict(row) for row in connection.execute(text("""SELECT o.event_id, o.doc_id FROM ingest_outbox o
+            JOIN ingest_documents d ON d.doc_id=o.doc_id
+            WHERE o.kind='process' AND o.state='pending' AND o.next_attempt_at<=now() AND d.state='accepted'
+            ORDER BY o.created_at LIMIT :limit"""), {"limit": limit}).mappings()]
 
 
 def record_dispatch(event_id: str, success: bool) -> None:
@@ -152,7 +186,7 @@ def expired_sources() -> list[dict]:
             WHERE source_key IS NOT NULL AND (
                 (state='failed' AND expires_at < now()) OR
                 (state='uploading' AND created_at < now()-interval '1 hour') OR
-                state='done')""")).mappings()]
+                (state='done' AND expires_at < now()))""")).mappings()]
 
 
 def stale_processing() -> list[str]:
@@ -180,7 +214,8 @@ def requeue_unstarted() -> list[str]:
         return [str(doc_id) for doc_id in rows]
 
 
-def release_retry(doc_id: str) -> None:
+def release_retry(doc_id: str, *, attempt: int | None = None) -> None:
     with _engine().begin() as connection:
         connection.execute(text("""UPDATE ingest_documents SET state='accepted', stage='queued', lease_until=NULL,
-            updated_at=now() WHERE doc_id=CAST(:id AS uuid) AND state='processing'"""), {"id": doc_id})
+            updated_at=now() WHERE doc_id=CAST(:id AS uuid) AND state='processing'
+              AND (CAST(:attempt AS integer) IS NULL OR attempt=:attempt)"""), {"id": doc_id, "attempt": attempt})

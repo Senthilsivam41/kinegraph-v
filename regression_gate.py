@@ -2,7 +2,7 @@
 
 Run with::
 
-    deepeval test run regression_gate.py
+    python -m pytest regression_gate.py
 
 RAGAS metrics are not recomputed here.  The only judge-backed metric is the
 additional citation-constraint check; the composite gate is pure threshold
@@ -29,7 +29,7 @@ def _deepeval():
     except ImportError as exc:  # pragma: no cover - exercised by CLI users
         raise RuntimeError(
             "DeepEval is required; install the evaluation dependencies before running "
-            "`deepeval test run regression_gate.py`."
+            "`python -m pytest regression_gate.py`."
         ) from exc
     return assert_test, GEval, LLMTestCase, LLMTestCaseParams
 
