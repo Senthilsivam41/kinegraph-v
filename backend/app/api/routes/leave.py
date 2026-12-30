@@ -1,12 +1,13 @@
 """Confirm an assigned assessment without granting approval or publication."""
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.ingestion import leave, risk
+from backend.ingestion import decision_audit, leave, risk
 from backend.ingestion.auth import Maintainer, Reviewer, require_maintainer, require_reviewer
 from backend.core.decision_events import IncidentAction, PolicyAction
 
@@ -118,3 +119,26 @@ def supporting_document(decision_id: UUID, document_id: UUID, reviewer: Reviewer
         raise
     except Exception as exc:
         raise HTTPException(503, "Evidence unavailable") from exc
+
+
+@router.get("/override-report")
+def override_report(response: Response, as_of: AwareDatetime | None = None,
+                    reviewer: Reviewer = Depends(require_reviewer)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return decision_audit.override_report(reviewer, as_of or datetime.now(timezone.utc))
+    except (RuntimeError, SQLAlchemyError) as exc:
+        raise HTTPException(503, "Override report unavailable") from exc
+
+
+@router.get("/{revision_id}/audit")
+def historical_review(revision_id: UUID, as_of: AwareDatetime, response: Response,
+                      reviewer: Reviewer = Depends(require_reviewer)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = decision_audit.review_at(reviewer, revision_id, as_of)
+    except (RuntimeError, SQLAlchemyError) as exc:
+        raise HTTPException(503, "Review history unavailable") from exc
+    if not result:
+        raise HTTPException(404, "Review not found")
+    return result

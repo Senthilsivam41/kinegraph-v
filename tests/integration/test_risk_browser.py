@@ -36,4 +36,19 @@ def test_warning_display():
                 expect(page.locator(".risk")).to_contain_text("document-id")
             if state == "advisory":
                 expect(page.locator(".risk")).to_contain_text("Freshness unknown")
+        stamp = "2026-01-01T10:00:00+00:00"
+        review.update(sequence=1, actions=[], status="eligible", history=[
+            dict(action_kind="impact_confirmed", recorded_time=stamp)])
+        page.route("**/override-report", lambda route: route.fulfill(json=dict(
+            overrides=1, decisions=3, override_rate=1/3, as_of=stamp)))
+        page.route("**/revision/audit?*", lambda route: route.fulfill(json=dict(
+            assessment=dict(impact="nonfinancial", context_refs=["original"], risk=dict(
+                state="advisory", freshness="stale", graph_lag=301, vector_lag=10, threshold=300)),
+            status="eligible", later_events=[])))
+        page.reload()
+        page.locator("#overrides summary").click()
+        expect(page.locator("#overrides")).to_contain_text("33.3%")
+        page.get_by_text("Policy evidence and review history").click()
+        page.locator("select").select_option(stamp)
+        expect(page.locator("[aria-live=polite]")).to_contain_text("stale · Graph 301s")
         browser.close()

@@ -326,93 +326,105 @@ def test_projection_gap(client, decision_catalog, failed):
     assert db.execute("SELECT DISTINCT state FROM decision_outbox").fetchall() == [("dispatched",)]
 
 
-def test_private_projections(client, decision_catalog, monkeypatch):
+@pytest.fixture
+def projection_stores(monkeypatch, tmp_path):
     import os
+    from types import SimpleNamespace
     if not os.getenv("DECISION_TEST_PASSWORD"):
         pytest.skip("Requires disposable local Neo4j on port 19787")
     import chromadb
+    from backend.services import chroma_service
     from chromadb.config import Settings
-    from backend.ingestion import store
-    from backend.ingestion.auth import Reviewer
     from backend.services.decision_stores import DecisionGraph, DecisionVectors
-    from backend.workers.decision_projections import deliver, rebuild, withdraw_evidence
-
-    db, _ = decision_catalog
-    engine = store._engine()
-    tenant = "workspace"
-    actor = Reviewer(tenant, ACTOR, True, False)
     from backend.core.config import settings
     with pytest.raises(ValueError, match="dedicated"):
         DecisionGraph(settings.NEO4J_URI, "neo4j", "unused")
     graph = DecisionGraph("bolt://127.0.0.1:19787", "neo4j", os.environ["DECISION_TEST_PASSWORD"])
-    vectors = DecisionVectors(chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False)),
+    vectors = DecisionVectors(chromadb.PersistentClient(path=str(tmp_path), settings=Settings(anonymized_telemetry=False)),
                               lambda s: [1., 0., 0.])
-    path, body = seed(db, impact="nonfinancial", limits=True)
-    assert client.post(path, json=body).status_code == 200
-    decision = db.execute("SELECT decision_id FROM decision_events").fetchone()[0]
-    from types import SimpleNamespace
-    from backend.ingestion import risk
-    from backend.services import chroma_service
 
     monkeypatch.setenv("DECISION_NEO4J_URI", "bolt://127.0.0.1:19787")
     monkeypatch.setenv("DECISION_NEO4J_USER", "neo4j")
     monkeypatch.setenv("DECISION_NEO4J_PASSWORD", os.environ["DECISION_TEST_PASSWORD"])
     monkeypatch.setattr(chroma_service, "ChromaService", lambda: SimpleNamespace(
         client=vectors.client, embeddings=SimpleNamespace(embed_query=vectors.embed), close=lambda: None))
+
+    try:
+        occupied = graph.driver.execute_query(
+            "MATCH (n {tenant:'workspace'}) RETURN n LIMIT 1").records
+        if occupied:
+            pytest.fail("Release tests require an empty disposable Neo4j workspace")
+        try:
+            yield graph, vectors
+        finally:
+            graph.clear("workspace")
+    finally:
+        graph.driver.close()
+
+
+def test_private_projections(client, decision_catalog, projection_stores):
+    from backend.ingestion import risk, store
+    from backend.ingestion.auth import Reviewer
+    from backend.workers.decision_projections import deliver, rebuild, withdraw_evidence
+
+    db, _ = decision_catalog
+    engine = store._engine()
+    tenant = "workspace"
+    actor = Reviewer(tenant, ACTOR, True, False)
+    graph, vectors = projection_stores
+    path, body = seed(db, impact="nonfinancial", limits=True)
+    assert client.post(path, json=body).status_code == 200
+    decision = db.execute("SELECT decision_id FROM decision_events").fetchone()[0]
     current = dict(revision_id=uuid4(), policy_id=uuid4(), policy_version="v3", impact="nonfinancial",
                    context_refs=db.execute("SELECT context_refs FROM decision_events").fetchone()[0])
     refs = dict(incident_ref=str(uuid4()), evidence_ref=str(uuid4()))
-    try:
-        with engine.connect() as conn:
-            def read(user=actor):
-                return graph.evidence(conn, user, decision), vectors.search(conn, user, "leave")
-
-            for seq, kind in enumerate(["proposed", "confirmed", "disputed", "revoked"], 1):
-                assert act(client, path, body, seq, kind, seq % 2 == 0, **refs).status_code == 200
-                for target in (graph, vectors):
-                    assert deliver(engine, tenant, target)
-                cases = risk.candidates(conn, actor, current)
-                if seq in (1, 4):
-                    assert not cases
-                    assert read() == ([], [])
-                    continue
-                assert cases[0]["outcomes"] == [dict(state=kind, ref=refs["incident_ref"])]
-                assert not risk.candidates(conn, actor, dict(current, context_refs=[uuid4()]))
-                edges, matches = read()
-                assert len(matches) == 1 and matches[0]["sequence"] == seq + 1
-                assert [e["state"] for e in edges if e["kind"] == "CAUSED_OUTCOME"] == [kind]
-                assert read(actor._replace(tenant_id="other")) == ([], [])
-                assert read(actor._replace(actor_id=uuid4())) == ([], [])
-                for target in (graph, vectors):
-                    rebuild(engine, tenant, target)
-                assert read() == (edges, matches)
-            # Redelivery of just the original event cannot undo revocation.
-            db.execute("UPDATE decision_outbox SET graph_at=NULL,vector_at=NULL WHERE event_id IN "
-                       "(SELECT event_id FROM decision_events WHERE sequence=1)")
+    with engine.connect() as conn:
+        def read(user=actor):
+            return graph.evidence(conn, user, decision), vectors.search(conn, user, "leave")
+        for seq, kind in enumerate(["proposed", "confirmed", "disputed", "revoked"], 1):
+            assert act(client, path, body, seq, kind, seq % 2 == 0, **refs).status_code == 200
             for target in (graph, vectors):
                 assert deliver(engine, tenant, target)
-            assert read() == ([], [])
-            path, body = seed(db, context=decision)
-            assert client.post(path, json=body).status_code == 200
-            decision, ref = db.execute("SELECT decision_id,context_refs[1] FROM decision_events WHERE escalated").fetchone()
+            cases = risk.candidates(conn, actor, current)
+            if seq in (1, 4):
+                assert not cases
+                assert read() == ([], [])
+                continue
+            assert cases[0]["outcomes"] == [dict(state=kind, ref=refs["incident_ref"])]
+            assert not risk.candidates(conn, actor, dict(current, context_refs=[uuid4()]))
+            edges, matches = read()
+            assert len(matches) == 1 and matches[0]["sequence"] == seq + 1
+            assert [e["state"] for e in edges if e["kind"] == "CAUSED_OUTCOME"] == [kind]
+            assert read(actor._replace(tenant_id="other")) == ([], [])
+            assert read(actor._replace(actor_id=uuid4())) == ([], [])
             for target in (graph, vectors):
-                assert deliver(engine, tenant, target)
-            assert all(read())
-            assert any(e["kind"] == "PRECEDENT_OF" for e in read()[0])
-            assert "payroll" not in vectors._collection(tenant).get()["documents"][0]
-            before = counts(db)
-            withdraw_evidence(engine, tenant, ref)
-            assert read() == ([], [])
-            for target in (graph, vectors):
-                assert deliver(engine, tenant, target)
-                assert not deliver(engine, tenant, target)
                 rebuild(engine, tenant, target)
-            assert counts(db) == before and read() == ([], [])
-            assert vectors._collection(tenant).count() == 0
-            assert not graph.driver.execute_query("MATCH (n {tenant:$t}) RETURN n", t=tenant).records
-            assert all(r["proposal_ref"] != body["proposal_ref"] for r in client.get(PATH+"/lifecycle").json())
-    finally:
-        graph.driver.close()
+            assert read() == (edges, matches)
+        # Redelivery of just the original event cannot undo revocation.
+        db.execute("UPDATE decision_outbox SET graph_at=NULL,vector_at=NULL WHERE event_id IN "
+                   "(SELECT event_id FROM decision_events WHERE sequence=1)")
+        for target in (graph, vectors):
+            assert deliver(engine, tenant, target)
+        assert read() == ([], [])
+        path, body = seed(db, context=decision)
+        assert client.post(path, json=body).status_code == 200
+        decision, ref = db.execute("SELECT decision_id,context_refs[1] FROM decision_events WHERE escalated").fetchone()
+        for target in (graph, vectors):
+            assert deliver(engine, tenant, target)
+        assert all(read())
+        assert any(e["kind"] == "PRECEDENT_OF" for e in read()[0])
+        assert "payroll" not in vectors._collection(tenant).get()["documents"][0]
+        before = counts(db)
+        withdraw_evidence(engine, tenant, ref)
+        assert read() == ([], [])
+        for target in (graph, vectors):
+            assert deliver(engine, tenant, target)
+            assert not deliver(engine, tenant, target)
+            rebuild(engine, tenant, target)
+        assert counts(db) == before and read() == ([], [])
+        assert vectors._collection(tenant).count() == 0
+        assert not graph.driver.execute_query("MATCH (n {tenant:$t}) RETURN n", t=tenant).records
+        assert all(r["proposal_ref"] != body["proposal_ref"] for r in client.get(PATH+"/lifecycle").json())
 
 
 @pytest.mark.parametrize("state", ["active", "challenge", "advisory", "unavailable", "no-match"])
@@ -456,6 +468,12 @@ def test_risk_receipt(client, decision_catalog, monkeypatch, caplog, state):
     saved, reason, escalation = db.execute(
         "SELECT risk_snapshot,reassessment_reason,escalated FROM decision_events WHERE event_id=%s",
         (receipt.json()["event_id"],)).fetchone()
+    if state == "advisory":
+        cutoff = db.execute("SELECT recorded_time FROM decision_events WHERE event_id=%s",
+                            (receipt.json()["event_id"],)).fetchone()[0]
+        monkeypatch.setattr(store.settings, "DECISION_RISK_MAX_LAG_SECONDS", 600)
+        audit = client.get(path.replace("/confirm", "/audit"), params={"as_of": cutoff.isoformat()})
+        assert audit.json()["assessment"]["risk"] == dict(snapshot, freshness="stale", redacted=False)
     assert saved == snapshot and reason == body.get("reason") and escalation == (state == "challenge")
     creator = client.get(PATH+"/lifecycle", headers=CREATOR).json()
     assert next(r for r in creator if r["revision_id"] == review["revision_id"])["risk"]["state"] == snapshot["state"]
@@ -475,3 +493,197 @@ def test_risk_receipt(client, decision_catalog, monkeypatch, caplog, state):
     decision_projections.withdraw_evidence(store._engine(), "workspace", ref)
     assert client.get(url).status_code == 404
     assert client.get(download).status_code == 404
+
+
+def test_review_at_recorded_time(client, decision_catalog):
+    db, _ = decision_catalog
+    path, body = seed(db, impact="nonfinancial", limits=True)
+    client.post(path, json=body).raise_for_status()
+    audit = path.replace("/confirm", "/audit")
+    refs = dict(incident_ref=str(uuid4()), evidence_ref=str(uuid4()))
+    for seq, kind in enumerate(("proposed", "confirmed", "disputed", "revoked"), 1):
+        act(client, path, body, seq, kind, seq in (2, 4), **refs).raise_for_status()
+    times = db.execute("SELECT recorded_time FROM decision_events ORDER BY sequence").fetchall()
+    assert client.get(audit, params={"as_of": "2020-01-01"}).status_code == 422
+    assert client.get(audit, params={"as_of": "2020-01-01T00:00:00Z"}).status_code == 404
+    for i, state in enumerate((None, "proposed", "confirmed", "disputed", "revoked")):
+        params = {"as_of": times[i][0].isoformat()}
+        response = client.get(audit, params=params, headers=CREATOR)
+        assert response.headers["cache-control"] == "no-store"
+        result = response.json()
+        assert result["incidents"].get(refs["incident_ref"]) == state
+        assert len(result["later_events"]) == i
+        assert result["assessment"]["proposal_ref"] == body["proposal_ref"]
+        assert refs["evidence_ref"] not in str(result["assessment"])
+        if not i:
+            assert refs["incident_ref"] not in response.text
+    assert client.get(audit, params=params, headers={"X-Forwarded-User": "other"}).status_code == 404
+    from backend.ingestion import store
+    from backend.workers.decision_projections import withdraw_evidence
+    withdraw_evidence(store._engine(), "workspace", refs["evidence_ref"])
+    assert client.get(audit, params=params, headers=CREATOR).status_code == 404
+
+
+def test_override_report_scope_and_retries(client, decision_catalog):
+    from uuid import UUID
+    from backend.ingestion import leave
+    from backend.ingestion.auth import Maintainer
+
+    db, _ = decision_catalog
+    url = PATH + "/override-report"
+    assert client.get(url).json()["override_rate"] is None
+    for tenant, actor, overridden in [
+        ("workspace", ACTOR, True), ("workspace", ACTOR, False), ("workspace", ACTOR, False),
+        ("other", ACTOR, True), ("workspace", uuid4(), True),
+    ]:
+        path, body = seed(db, tenant=tenant, actor=actor, impact="nonfinancial", limits=True)
+        args = Maintainer(tenant, actor), UUID(path.split("/")[-2]), UUID(body["proposal_ref"])
+        receipt = leave.confirm_impact(*args)
+        assert leave.confirm_impact(*args) == receipt
+        if not overridden:
+            continue
+        for seq in (2, 3):
+            db.execute("""
+                INSERT INTO decision_events (tenant_id,event_id,decision_id,sequence,schema_version,
+                    actor_id,policy_id,revision_id,policy_version,event_time,recorded_time,
+                    action_kind,outcome_ref,outcome_class)
+                SELECT tenant_id,gen_random_uuid(),decision_id,%s,schema_version,actor_id,
+                    policy_id,revision_id,policy_version,event_time,clock_timestamp(),
+                    'outcome_recorded',gen_random_uuid(),'override' FROM decision_events WHERE event_id=%s
+            """, (seq, receipt))
+    db.execute("UPDATE decision_outbox SET attempts=5")
+    first = db.execute("SELECT min(recorded_time) FROM decision_events").fetchone()[0]
+    assert client.get(url, params={"as_of": first.isoformat()}).json()["override_rate"] == 0
+    for headers, total, overridden in [({}, 3, 1), (CREATOR, 4, 2)]:
+        response = client.get(url, headers=headers)
+        assert response.headers["cache-control"] == "no-store"
+        report = response.json()
+        assert (report["decisions"], report["overrides"]) == (total, overridden)
+        assert report["override_rate"] == pytest.approx(overridden / total)
+
+
+def test_decision_release_gate(client, decision_catalog, projection_stores, monkeypatch):
+    """Bridge Chrome requests to FastAPI without replacing any leave API responses."""
+    import os
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    if not os.getenv("RISK_TEST_CHROME"):
+        pytest.skip("Requires local Chrome")
+    from playwright.sync_api import expect, sync_playwright
+    from backend.ingestion import store
+    from backend.ingestion.auth import Reviewer
+    from backend.workers.decision_projections import deliver, lag_seconds, rebuild
+
+    db, _ = decision_catalog
+    engine = store._engine()
+    graph, vectors = projection_stores
+    tenant = "workspace"
+    context = uuid4()
+    monkeypatch.setattr(store.settings, "DECISION_RISK_ENABLED", False)
+    monkeypatch.setattr(store.settings, "DECISION_RISK_MAX_LAG_SECONDS", 300)
+    path, body = seed(db, context=context)
+    client.post(path, json=body).raise_for_status()
+    refs = dict(incident_ref=str(uuid4()), evidence_ref=str(uuid4()))
+    for seq, kind in enumerate(("proposed", "confirmed", "disputed"), 1):
+        act(client, path, body, seq, kind, seq == 2, **refs).raise_for_status()
+    for target in projection_stores:
+        assert deliver(engine, tenant, target)
+
+    decision = db.execute("SELECT decision_id FROM decision_events WHERE sequence=1").fetchone()[0]
+    actor = Reviewer(tenant, ACTOR, True, False)
+
+    def projected():
+        with engine.connect() as conn:
+            return graph.evidence(conn, actor, decision), vectors.search(conn, actor, "leave")
+
+    pending, _ = seed(db, context=context, impact="financial")
+    revision = pending.split("/")[-2]
+    monkeypatch.setattr(store.settings, "DECISION_RISK_ENABLED", True)
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
+    responses = []
+
+    def bridge(route):
+        request = route.request
+        url = urlsplit(request.url)
+        response = client.request(request.method, url.path, content=request.post_data,
+                                  headers={"Content-Type": "application/json"})
+        if url.path == PATH + "/lifecycle":
+            responses.append(next(r for r in response.json() if r["revision_id"] == revision))
+        route.fulfill(status=response.status_code, content_type="application/json", body=response.content)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.environ["RISK_TEST_CHROME"])
+        page = browser.new_page()
+        page.route("https://review.test/*", lambda route: route.fulfill(
+            path=frontend / route.request.url.split("/")[-1]))
+        page.route("**/api/**", bridge)
+        card = page.locator("article").filter(has_text=revision)
+
+        def check(stage, expected):
+            page.goto("https://review.test/leave-reviews.html")
+            expect(card).to_be_visible()
+            risk = responses[-1]["risk"]
+            assert risk["state"] == expected
+            expect(card.locator(".risk")).to_have_attribute("data-risk", expected)
+            expect(card.locator("textarea")).to_have_count(int(expected == "active"))
+            print(stage, expected, "graph", risk["graph_lag"], "vector", risk["vector_lag"],
+                  "threshold", risk["threshold"])
+            return risk
+
+        initial = check("caught-up", "active")
+        expect(card).to_contain_text("Disputed incident")
+        assert initial["graph_lag"] == initial["vector_lag"] == 0
+        # Both consumers are stopped. The authoritative revocation commits first.
+        act(client, path, body, 4, "revoked", True, **refs).raise_for_status()
+        delayed = check("paused", "active")
+        assert delayed["graph_lag"] > 0 and delayed["vector_lag"] > 0
+        assert delayed["cases"][0]["outcomes"][0]["state"] == "disputed"
+        monkeypatch.setattr(store.settings, "DECISION_RISK_MAX_LAG_SECONDS", 0)
+        assert deliver(engine, tenant, vectors)
+        partial = check("vector-only", "advisory")
+        assert partial["graph_lag"] > 0 and partial["vector_lag"] == 0
+        monkeypatch.setattr(store.settings, "DECISION_RISK_MAX_LAG_SECONDS", 300)
+        assert deliver(engine, tenant, graph)
+        recovered = check("recovered", "no-match")
+        assert not recovered["cases"]
+        edges, hits = projected()
+        assert edges and all(e["applied"] == 5 and e["kind"] != "CAUSED_OUTCOME" for e in edges)
+        assert [(hit["decision"], hit["sequence"]) for hit in hits] == [(str(decision), 5)]
+        before = counts(db)
+        for target in projection_stores:
+            rebuild(engine, tenant, target)
+            assert not deliver(engine, tenant, target)
+            assert lag_seconds(engine, tenant, target.name) == 0
+        replayed = check("replayed", "no-match")
+        assert replayed["cases"] == recovered["cases"] and counts(db) == before
+        assert projected() == (edges, hits)
+
+        db.execute("""CREATE FUNCTION fail_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'synthetic outbox failure'; END; $$""")
+        db.execute("CREATE TRIGGER fail_gate AFTER INSERT ON decision_outbox "
+                   "FOR EACH ROW EXECUTE FUNCTION fail_gate()")
+        with page.expect_response("**/confirm") as failed:
+            card.get_by_text("Confirm assessment").click()
+        assert failed.value.status == 503
+        expect(card).to_contain_text("Could not verify the action")
+        assert counts(db) == before
+        db.execute("DROP TRIGGER fail_gate ON decision_outbox")
+        with page.expect_response("**/confirm") as retry:
+            card.get_by_text("Confirm assessment").click()
+        assert retry.value.status == 200
+        expect(card).to_contain_text("At assessment")
+        assert counts(db) == tuple(n + 1 for n in before)
+        browser.close()
+
+    monkeypatch.setattr(store.settings, "DECISION_RISK_ENABLED", False)
+    rollback, command = seed(db, context=context, impact="financial")
+    assert "risk" not in client.get(PATH).json()[0]
+    assert all(r["risk"] is None for r in client.get(PATH + "/lifecycle").json() if not r["sequence"])
+    client.post(rollback, json=command).raise_for_status()
+    assert act(client, rollback, command, 1, "published").status_code == 403
+    act(client, rollback, command, 1, "approved", True).raise_for_status()
+    act(client, rollback, command, 2, "published").raise_for_status()
+    assert counts(db) == (3, 9, 9)
+    assert db.execute("SELECT risk_snapshot FROM decision_events WHERE proposal_ref=%s",
+                      (command["proposal_ref"],)).fetchone() == (None,)

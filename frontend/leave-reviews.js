@@ -77,6 +77,63 @@ function showRisk(panel, review) {
     if (review.reassessment_reason) add(section, 'p', 'Maintainer rationale · ' + review.reassessment_reason);
 }
 
+const report = document.querySelector('#overrides');
+report.ontoggle = async () => {
+    const output = report.querySelector('p');
+    output.textContent = '';
+    if (!report.open) return;
+    output.textContent = 'Loading report…';
+    try {
+        const response = await request('/override-report');
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        output.textContent = data.decisions ?
+            data.overrides + ' of ' + data.decisions + ' decisions had an override (' +
+            (100 * data.override_rate).toFixed(1) + '%) as of ' + data.as_of : 'No recorded decisions.';
+    } catch {
+        output.textContent = 'Override report unavailable.';
+    }
+};
+
+function addReplay(details, review) {
+    const select = add(add(details, 'label', 'Review as recorded at '), 'select', '');
+    add(select, 'option', 'Choose an event').value = '';
+    for (const event of review.history) {
+        add(select, 'option', event.action_kind + ' · ' + event.recorded_time).value = event.recorded_time;
+    }
+    const output = add(details, 'div', '');
+    output.setAttribute('aria-live', 'polite');
+    select.onchange = async () => {
+        output.replaceChildren();
+        if (!select.value) return;
+        select.disabled = true;
+        try {
+            const response = await request('/' + review.revision_id + '/audit?as_of=' + encodeURIComponent(select.value));
+            if (!response.ok) throw new Error();
+            const {assessment, status, later_events} = await response.json();
+            add(output, 'h3', 'Original assessment · ' + assessment.impact);
+            for (const ref of assessment.context_refs) add(output, 'p', 'Evidence · ' + ref);
+            const risk = assessment.risk;
+            if (risk) {
+                const lag = value => value == null ? 'unknown' : value + 's';
+                add(output, 'p', 'Recorded warning · ' + risk.state + ' · ' + risk.freshness +
+                    ' · Graph ' + lag(risk.graph_lag) + ' · Vector ' + lag(risk.vector_lag) +
+                    ' · Limit ' + risk.threshold + 's');
+            }
+            if (assessment.reassessment_reason) add(output, 'p', assessment.reassessment_reason);
+            add(output, 'h3', 'Through selected event · ' + status);
+            for (const event of later_events) {
+                add(output, 'p', [event.action_kind, event.outcome_class, event.recorded_time,
+                    event.incident_ref, event.evidence_ref].filter(Boolean).join(' · '));
+            }
+        } catch {
+            output.textContent = 'Review history unavailable.';
+        } finally {
+            select.disabled = false;
+        }
+    };
+}
+
 function showReview(review) {
     const card = document.querySelector('#review').content.firstElementChild.cloneNode(true);
     card.querySelector('small').textContent = 'Policy ' + review.policy_version + ' · Revision ' + review.revision_id;
@@ -97,6 +154,8 @@ function showReview(review) {
         add(details, 'p', [event.action_kind, event.recorded_time, event.actor_id,
             event.incident_ref, event.evidence_ref].filter(Boolean).join(' · '));
     }
+
+    if (review.history.length) addReplay(details, review);
 
     function control(kind, incident) {
         const form = add(panel, 'form', '');
@@ -170,6 +229,7 @@ async function loadReviews() {
     if (!response.ok) throw new Error();
     const reviews = await response.json();
     document.querySelector('#reviews').replaceChildren();
+    report.open = false;
     reviews.forEach(showReview);
     statusLine.textContent = reviews.length ? '' : 'No reviews available.';
 }
